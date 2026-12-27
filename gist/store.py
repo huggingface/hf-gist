@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 
 from fastapi import HTTPException
 
@@ -215,6 +216,7 @@ class _History:
 
 class Store:
     def __init__(self, root: Path, base_url: str):
+        started = perf_counter()
         self.base_url = base_url.rstrip("/")
         self._objects = root / "objects"
         self._commits = root / "commits"
@@ -249,15 +251,23 @@ class Store:
                     continue
                 history.versions[revision] = key, slug
                 history.latest = max(history.latest, revision)
+        _log.info(
+            "Index recovery: entries=%d active=%d duration_ms=%.2f",
+            len(markers),
+            len(self._index),
+            (perf_counter() - started) * 1000,
+        )
 
     def _cleanup(self, id):
         try:
             shutil.rmtree(self._objects / id)
         except FileNotFoundError:
             pass  # Already removed; the deletion marker stays forever.
-        except OSError:
-            _log.exception(
-                "Failed to remove objects for gist %s; retrying on startup", id
+        except OSError as exc:
+            _log.error(
+                "Failed to remove objects for gist %s; retrying on startup (errno=%s)",
+                id,
+                exc.errno,
             )
 
     def _hide(self, id, history):
@@ -273,11 +283,15 @@ class Store:
     def _commit(self, id, history, marker):
         try:
             (self._commits / marker).write_bytes(b"1")
-        except OSError:
+        except OSError as exc:
             # A failed close can still publish the marker. Don't trust a
             # possibly stale mount lookup or reuse this revision before restart.
             self._hide(id, history)
-            _log.exception("Uncertain commit; hiding gist %s until restart", id)
+            _log.error(
+                "Uncertain commit; hiding gist %s until restart (errno=%s)",
+                id,
+                exc.errno,
+            )
             raise
 
     def is_active(self, id):
@@ -348,6 +362,7 @@ class Store:
         }
 
     def _publish(self, doc, history, attachments, remove):
+        started = perf_counter()
         _validate_text(doc["title"], doc["markdown"])
         doc["attachments"], blobs = _prepare(doc["attachments"], attachments, remove)
         id, revision = doc["id"], doc["revision"]
@@ -377,11 +392,12 @@ class Store:
                 (folder / blob_key).write_bytes(raw)
                 self._blobs.put(folder / blob_key, raw)
             path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        except Exception:
+        except Exception as exc:
             # No marker write was attempted, so a new claim can be released.
             if claim is not None:
                 with self._index_lock:
                     del self._slugs[claim]
+            _log.error("Publication failed before commit: %s", type(exc).__name__)
             raise
 
         # If publication is uncertain, _commit hides the gist but keeps its claim.
@@ -390,6 +406,12 @@ class Store:
         history.latest = revision
         self._docs.put(path, doc)
         history.summary = {k: v for k, v in doc.items() if k != "markdown"}
+        _log.info(
+            "Publication: revision=%d uploads=%d duration_ms=%.2f",
+            revision,
+            len(blobs),
+            (perf_counter() - started) * 1000,
+        )
         return self._public(doc, slug)
 
     def create(self, owner, title, markdown, attachments=(), *, slug=None):

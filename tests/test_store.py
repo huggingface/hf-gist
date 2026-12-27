@@ -31,6 +31,25 @@ def error(code, fn, *args, **kwargs):
     assert isinstance(exc.value.detail, str)
 
 
+def test_store_timings_exclude_content_and_reads(store, tmp_path, caplog, monkeypatch):
+    caplog.set_level("INFO", logger="gist.store")
+    clock = iter([0, 0.125, 1, 1.25, 2, 2.5])
+    monkeypatch.setattr("gist.store.perf_counter", lambda: next(clock))
+
+    doc = store.create("alice", "Title", "Body", [upload("one.txt")], slug="report")
+    store.update("alice", doc["id"], 1, markdown="Edit")
+    recovered = Store(tmp_path, BASE)
+    recovered.get(doc["id"])
+    recovered.file(doc["id"], 1, "one.txt")
+    recovered.list("alice")
+
+    assert caplog.messages == [
+        "Publication: revision=1 uploads=1 duration_ms=125.00",
+        "Publication: revision=2 uploads=0 duration_ms=250.00",
+        "Index recovery: entries=2 active=1 duration_ms=500.00",
+    ]
+
+
 def test_owner_list_history_and_absolute_urls(store, tmp_path):
     first = store.create("alice", "First", "Hi", [upload("one.txt")])
     id = first["id"]
@@ -349,7 +368,7 @@ def test_simultaneous_updates(store, tmp_path):
     assert Store(tmp_path, BASE).get(id) == store.get(id)
 
 
-def test_interrupted_publication(store, tmp_path, monkeypatch):
+def test_interrupted_publication(store, tmp_path, monkeypatch, caplog):
     first = store.create("a", "T", "M", [upload("old.txt")])
     id = first["id"]
     original = Path.write_text
@@ -362,6 +381,8 @@ def test_interrupted_publication(store, tmp_path, monkeypatch):
         patch.setattr(Path, "write_text", interrupted)
         with pytest.raises(OSError):
             store.update("a", id, 1, attachments=[upload("new.txt")])
+    assert "Publication failed before commit: OSError" in caplog.text
+    assert "interrupted write" not in caplog.text
     assert store.get(id) == first
     recovered = Store(tmp_path, BASE)
     assert recovered.get(id) == first
@@ -372,7 +393,7 @@ def test_interrupted_publication(store, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("persisted", [True, False])
 def test_uncertain_commit_blocks_retry_until_restart(
-    store, tmp_path, monkeypatch, persisted
+    store, tmp_path, monkeypatch, persisted, caplog
 ):
     first = store.create("a", "T", "M")
     id = first["id"]
@@ -388,6 +409,8 @@ def test_uncertain_commit_blocks_retry_until_restart(
         patch.setattr(Path, "write_bytes", uncertain)
         with pytest.raises(OSError, match="close failed"):
             store.update("a", id, 1, markdown="draft")
+    assert "Uncertain commit" in caplog.text
+    assert "close failed" not in caplog.text
     error(404, store.update, "a", id, 1, markdown="retry")
     error(404, store.get, id)
     assert store.list("a") == []
@@ -427,14 +450,15 @@ def test_delete_hides_every_revision_and_retries_cleanup(
 
     def unavailable(path):
         assert path == folder
-        raise OSError("bucket unavailable")
+        raise OSError(5, "bucket unavailable")
 
     with monkeypatch.context() as patch:
         if outage:
             patch.setattr("gist.store.shutil.rmtree", unavailable)
         store.delete("a", id, 2)
         if outage:
-            assert id in caplog.text and "bucket unavailable" in caplog.text
+            assert id in caplog.text and "retrying on startup" in caplog.text
+            assert "errno=5" in caplog.text and "bucket unavailable" not in caplog.text
         assert folder.exists() == outage
         restarted = Store(tmp_path, BASE)
         assert folder.exists() == outage
