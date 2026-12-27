@@ -143,7 +143,9 @@ repository access scope is needed on Spaces.
 With a custom domain, Spaces supplies both hosts in `SPACE_HOST`, separated
 by a comma. Share links and OAuth use the standard `.hf.space` host. Readers
 can open either domain; sign-in moves to the standard host before setting
-the state cookie. MCP tools accept gist URLs on either configured host.
+the state cookie. Sessions stay on that host, so an author opening the custom
+domain appears signed out and may count as a reader. MCP tools accept gist
+URLs on either configured host.
 
 **Agent publisher:** Use a separate minimally scoped [HF user token](https://huggingface.co/settings/tokens)
 for an allowlisted user. No Hub write scope is needed. Only send this token

@@ -375,13 +375,14 @@ def test_interrupted_publication(store, tmp_path, monkeypatch, caplog):
 
     def interrupted(path, text, **kwargs):
         original(path, text[:10], **kwargs)
-        raise OSError("interrupted write")
+        raise OSError(28, "interrupted write")
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "write_text", interrupted)
         with pytest.raises(OSError):
             store.update("a", id, 1, attachments=[upload("new.txt")])
-    assert "Publication failed before commit: OSError" in caplog.text
+    assert f"Publication failed before commit for gist {id}" in caplog.text
+    assert "errno=28" in caplog.text
     assert "interrupted write" not in caplog.text
     assert store.get(id) == first
     recovered = Store(tmp_path, BASE)

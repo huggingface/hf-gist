@@ -77,10 +77,14 @@ def test_space_login_and_public_links(tmp_path, monkeypatch, hosts, space):
 
     with TestClient(app, base_url=space, follow_redirects=False) as c:
         invalid = c.get("https://other.test/login?target=//other.test")
-        assert invalid.headers["location"] == space + "/login"
+        assert invalid.headers["location"] == space + "/login/start"
         alias = c.get("https://notes.example/login?target=/new")
-        assert alias.headers["location"] == space + "/login?target=/new"
+        assert alias.headers["location"] == space + "/login/start?target=/new"
         assert "set-cookie" not in alias.headers
+        proxied = c.get("/login/start", headers={"Host": "space.internal"})
+        assert proxied.headers["location"].startswith(
+            "https://huggingface.co/oauth/authorize?"
+        )
         login = c.get(
             alias.headers["location"], headers={"X-Forwarded-Host": "other.test"}
         )

@@ -398,7 +398,12 @@ class Store:
             if claim is not None:
                 with self._index_lock:
                     del self._slugs[claim]
-            _log.error("Publication failed before commit: %s", type(exc).__name__)
+            _log.error(
+                "Publication failed before commit for gist %s: %s (errno=%s)",
+                id,
+                type(exc).__name__,
+                getattr(exc, "errno", None),
+            )
             raise
 
         # If publication is uncertain, _commit hides the gist but keeps its claim.

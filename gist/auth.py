@@ -5,7 +5,6 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
 
 import httpx2 as httpx
 from authlib.integrations.starlette_client import OAuth, OAuthError
@@ -15,7 +14,7 @@ from starlette.responses import RedirectResponse
 
 
 class Auth:
-    def __init__(self, app: FastAPI, base_url: str):
+    def __init__(self, app: FastAPI, base_url: str, *, multi_host: bool = False):
         self.base_url = base_url
         self.allowed = {
             s.strip() for s in os.getenv("GIST_ALLOWLIST", "").split(",") if s.strip()
@@ -36,7 +35,6 @@ class Auth:
             session_cookie="hf_gist",
             same_site="lax",
         )
-        login_host = urlsplit(base_url).hostname if os.getenv("SPACE_ID") else None
         client_id = os.getenv("OAUTH_CLIENT_ID")
         self.hf = OAuth().register(
             name="hf",
@@ -47,15 +45,17 @@ class Auth:
         )
 
         @app.get("/login")
+        @app.get("/login/start")
         async def login(request: Request, target: str = "/"):
             if not client_id:
                 raise HTTPException(503, "HF sign-in is not configured on this host.")
             if not re.fullmatch(r"/new|/g/[a-f0-9]{32}/edit", target):
                 target = "/"
-            # Authlib stores state in a host-only cookie. Start on the callback host.
-            if login_host and request.url.hostname != login_host:
+            # Set OAuth state only on the callback origin. A distinct path keeps
+            # this to one hop even when the proxy rewrites the Host header.
+            if multi_host and request.url.path == "/login":
                 query = "?target=" + target if target != "/" else ""
-                return RedirectResponse(base_url + "/login" + query)
+                return RedirectResponse(base_url + "/login/start" + query)
             # Starting or failing sign-in must not log out an existing session.
             request.session.pop("target", None)
             if target != "/":

@@ -167,7 +167,7 @@ def create_app(root=None, base_url=None):
         return response
 
     # Session middleware must run before the body-size/auth guard.
-    auth = Auth(app, base_url)
+    auth = Auth(app, base_url, multi_host=bool(aliases))
     app.state.auth = auth
     static = StaticFiles(directory=STATIC)
     app.mount(ASSET_PREFIX, static, name="assets")

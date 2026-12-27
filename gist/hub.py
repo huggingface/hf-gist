@@ -34,7 +34,7 @@ def _site_metadata(kind, data):
     def text(value, limit):
         if not isinstance(value, str):
             return ""
-        return " ".join(value[: limit * 4].split())[:limit]
+        return " ".join(value.split())[:limit]
 
     title = text(data.get("title"), 160)
     if not title:
@@ -61,10 +61,10 @@ def _site_metadata(kind, data):
         if isinstance(items, list):
             fields["Items"] = f"{len(items):,}"
         date_label, date = "Updated", data.get("lastUpdated")
-    if isinstance(date, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date[:10]):
+    if isinstance(date, str) and date:
         fields[date_label] = date[:10]
     upvotes = data.get("upvotes")
-    if type(upvotes) is int and 0 <= upvotes < 2**53:
+    if type(upvotes) is int and upvotes >= 0:
         fields["Upvotes"] = f"{upvotes:,}"
     return {
         "title": title,
