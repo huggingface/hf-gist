@@ -251,6 +251,12 @@ def test_invalid_chart_renders_as_escaped_code(invalid):
         ("ModelOrg/Name", "ModelOrg/Name", "model"),
         ("model/ModelOrg/Name@v1", "ModelOrg/Name/tree/v1", "model"),
         ("models/ModelOrg/Name@v1/a/b.json", "ModelOrg/Name/blob/v1/a/b.json", "model"),
+        ("ModelOrg/Name@refs/pr/10", "ModelOrg/Name/tree/refs%2Fpr%2F10", "model"),
+        (
+            "datasets/ModelOrg/Name@refs/convert/parquet/data.parquet?download=1#x",
+            "datasets/ModelOrg/Name/blob/refs%2Fconvert%2Fparquet/data.parquet?download=1#x",
+            "dataset",
+        ),
         ("dataset/ModelOrg/Name", "datasets/ModelOrg/Name", "dataset"),
         (
             "datasets/ModelOrg/Name/data.csv",
@@ -367,6 +373,9 @@ def test_hf_site_routes_are_links_only(path, target):
         "models/-gpt2",
         "spaces/demo",
         "buckets/run",
+        "buckets/org/bucket@main/log.csv",
+        "models/owner/repo@refs/pr/10/%2e%2e/readme.md",
+        "datasets/owner/repo@refs/convert/../data.parquet",
         "models/gpt2@",
         "models/owner/repo@refs%2F..%2Fmain/readme.md",
         "models/owner/repo@v1/dir%2Ffile.png",
@@ -385,6 +394,9 @@ def test_invalid_hf_site_and_repo_routes_remain_unlinked(path):
         "models/gpt2",
         "models/org/repo",
         "models/org/repo@v1",
+        "models/org/repo@refs/pr/10",
+        "datasets/org/repo@refs/convert/parquet",
+        "buckets/org/bucket@refs/pr/10/img.png",
         "models/org/repo@v1/folder/",
         "datasets/org/repo",
         "datasets/org/repo/viewer/default/train?row=5",
@@ -411,6 +423,22 @@ hf://spaces/owner/space
     assert 'src="https://huggingface.co/datasets/owner/d/resolve/main/plot.png"' in html
     assert 'href="https://example.com"' in html
     assert "data-hub-" not in html
+
+
+@pytest.mark.parametrize(
+    ("repo", "revision", "target"),
+    [
+        ("models/gpt2", "refs/pr/10", "gpt2"),
+        ("spaces/org/demo", "refs%2Fpr%2F10", "spaces/org/demo"),
+        ("datasets/squad", "refs/convert/parquet", "datasets/squad"),
+    ],
+)
+def test_special_hf_revision_file_and_image(repo, revision, target):
+    uri = f"hf://{repo}@{revision}/plots/fold%201.png"
+    html = render(f"[plot]({uri}) ![plot]({uri})", {})
+    path = revision.replace("/", "%2F") + "/plots/fold%201.png"
+    assert f'href="https://huggingface.co/{target}/blob/{path}"' in html
+    assert f'src="https://huggingface.co/{target}/resolve/{path}"' in html
 
 
 def test_pinned_hf_file_and_image():
@@ -484,5 +512,8 @@ def test_model_card_disclosure_escapes_label():
 
 
 def test_bucket_artifacts():
-    html = render("hf://buckets/run/artifacts/log.csv", {})
-    assert 'href="https://huggingface.co/buckets/run/artifacts/resolve/log.csv"' in html
+    uri = "hf://buckets/run/artifacts/plots/score.png"
+    html = render(f"{uri} [plot]({uri}) ![plot]({uri})", {})
+    base = "https://huggingface.co/buckets/run/artifacts"
+    assert html.count(f'href="{base}/tree/plots/score.png"') == 2
+    assert f'src="{base}/resolve/plots/score.png"' in html

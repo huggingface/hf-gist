@@ -136,6 +136,12 @@ def _hf_route(raw: str, image: bool) -> str:
         return ""
     if not _safe_hf_path(path, revision):
         return ""
+    # These refs span three URI segments but occupy one Hub URL segment.
+    if revision == "refs" and (
+        match := re.fullmatch(r"(pr/[0-9]+|convert/[\w.-]+)(?:/(.*))?", path, re.ASCII)
+    ):
+        revision = quote("refs/" + match[1], safe="")
+        path = match[2] or ""
     if image and (not path or path.endswith("/")):
         return ""
 
@@ -145,8 +151,7 @@ def _hf_route(raw: str, image: bool) -> str:
         if revision:
             return ""
         if path:
-            is_file = image or "." in path.rsplit("/", 1)[-1]
-            route += ("/resolve/" if is_file else "/tree/") + path
+            route += ("/resolve/" if image else "/tree/") + path
     elif (
         kind == "dataset"
         and not revision
