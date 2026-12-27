@@ -11,7 +11,7 @@ short_description: Share Markdown, charts and Hub results with a link.
 
 # hf-gist
 
-[Open hf-gist](https://evalstate-hf-gist.hf.space/) · Share a Markdown report with one link.
+[Open hf-gist](https://evalstate-hf-gist.hf.space/) · [Deploy your own Space](AGENTS.md) · Share a Markdown report with one link.
 
 **Unlisted, not private.** No feed, directory or sign-in to read. Anyone with
 the URL can read the Markdown, attachments and **all previous revisions**.
@@ -140,9 +140,11 @@ to override `.data`. For browser OAuth, configure an HF OAuth client with the
 matching `/login/callback` URL. Run `uv run pytest` (browser test requires
 Chrome or Chromium). Tests use temporary storage and mock the OAuth provider.
 
-`uv run deploy.py "commit message"` publishes the application to
-`evalstate/hf-gist`. `uv run scripts/smoke.py` creates, reads, revises and
-deletes one disposable **live** test document using the local HF login.
+`uv run deploy.py --space OWNER/NAME "commit message"` uploads to the specified
+existing Space. See [AGENTS.md](AGENTS.md) for provisioning, account access
+and verification. `uv run scripts/smoke.py` is specific to `evalstate/hf-gist`;
+it creates, reads, revises and deletes a disposable **live** test document
+using the local HF login.
 
 ## Reproducing performance and search checks
 
