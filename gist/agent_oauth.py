@@ -4,6 +4,7 @@ One process owns the outstanding approvals, single-use codes and MCP-only grants
 No Hub credential crosses the browser/agent boundary or goes into the bucket.
 """
 
+import asyncio
 import hashlib
 import json
 import re
@@ -12,12 +13,14 @@ from dataclasses import dataclass
 from time import monotonic
 from urllib.parse import parse_qsl, urlencode
 
+import httpx
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
-from cachetools import TTLCache
+from cachetools import TLRUCache, TTLCache
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from itsdangerous import BadData, URLSafeSerializer
 
+from . import cimd
 from .auth import AGENT_PREFIX, Auth
 
 LIFETIME = 8 * 3600
@@ -38,6 +41,66 @@ def _callback(uri):
     # RFC 8252: native apps may pick a fresh port for a loopback IP.
     # Keep localhost (a DNS name) exact, and bind the actual port at exchange.
     return uri if match[1] == "localhost" else (match[1], match[3])
+
+
+def _valid_name(name):
+    return (
+        isinstance(name, str)
+        and 1 <= len(name) <= 80
+        and name.strip()
+        and name.isprintable()
+    )
+
+
+@dataclass(frozen=True)
+class Client:
+    name: str
+    redirects: list[str]
+    grants: list[str]
+
+
+def _metadata_client(client_id, data):
+    """Only public native clients. Filter capabilities, never infer device support."""
+    if not isinstance(data, dict) or data.get("client_id") != client_id:
+        return None
+    name = data.get("client_name", "Native MCP client")
+    grants = data.get("grant_types", ["authorization_code"])
+    responses = data.get("response_types", ["code"])
+    uris = data.get("redirect_uris", [])
+    if (
+        not _valid_name(name)
+        or data.get("application_type", "native") != "native"
+        or data.get("scope", "gist") != "gist"
+        or {
+            "client_secret",
+            "client_secret_expires_at",
+            "jwks",
+            "jwks_uri",
+            "software_statement",
+        }
+        & data.keys()
+        or data.get("token_endpoint_auth_method", "none") != "none"
+        or data.get("token_endpoint_auth_methods_supported", ["none"]) != ["none"]
+        or not isinstance(grants, list)
+        or not isinstance(responses, list)
+        or not all(isinstance(item, str) and item for item in grants + responses)
+        or "code" not in responses
+        or not isinstance(uris, list)
+        or len(uris) > 12
+        or not all(map(_callback, uris))
+        or ("authorization_code" in grants and not uris)
+    ):
+        return None
+    supported = [g for g in ("authorization_code", DEVICE_GRANT) if g in grants]
+    return Client(name, uris, supported) if supported else None
+
+
+def _unexpected_auth(request, form):
+    # CIMD clients have auth method "none". Do not silently ignore credentials.
+    return form.get("client_id", "").startswith("https://") and (
+        "authorization" in request.headers
+        or {"client_secret", "client_assertion", "client_assertion_type"} & form.keys()
+    )
 
 
 def _digest(value):
@@ -107,6 +170,10 @@ class AgentOAuth:
         # Public registrations are signed, not stored. Reuse them after restarts
         # without accepting unbounded writes from anonymous clients.
         self.clients = URLSafeSerializer(auth.secret, salt="mcp-client:" + self.issuer)
+        self.documents = TLRUCache(
+            maxsize=128, ttu=lambda key, item, now: now + item[1]
+        )
+        self.fetch_slots = asyncio.Semaphore(4)
         self.pending = TTLCache(maxsize=512, ttl=600)
         self.devices = TTLCache(maxsize=256, ttl=DEVICE_TTL, timer=monotonic)
         self.failures = TTLCache(maxsize=512, ttl=DEVICE_TTL, timer=monotonic)
@@ -141,6 +208,7 @@ class AgentOAuth:
             "authorization_endpoint": self.issuer + "/authorize",
             "device_authorization_endpoint": self.issuer + "/device_authorization",
             "token_endpoint": self.issuer + "/token",
+            "client_id_metadata_document_supported": True,
             "registration_endpoint": self.issuer + "/register",
             "revocation_endpoint": self.issuer + "/revoke",
             "response_types_supported": ["code"],
@@ -168,9 +236,7 @@ class AgentOAuth:
         name = data.get("client_name", "Native MCP client")
         responses = [] if device else ["code"]
         if (
-            not isinstance(name, str)
-            or not 1 <= len(name.strip()) <= 80
-            or not name.isprintable()
+            not _valid_name(name)
             or not isinstance(grants, list)
             or (
                 not device
@@ -194,14 +260,40 @@ class AgentOAuth:
             status_code=201,
         )
 
+    async def _client(self, client_id):
+        if not client_id.startswith("https://"):
+            try:
+                name, uris, _ = self.clients.loads(client_id)
+            except BadData:
+                return None
+            return Client(name, uris, ["authorization_code" if uris else DEVICE_GRANT])
+
+        cached = self.documents.get(client_id)
+        if cached:
+            return cached[0]
+        # Fail closed instead of queuing unbounded anonymous fetches.
+        if self.fetch_slots.locked():
+            return None
+        try:
+            cimd.metadata_host(client_id)
+            async with self.fetch_slots:
+                data, ttl = await cimd.fetch_metadata(client_id)
+            client = _metadata_client(client_id, data)
+        except (ValueError, RecursionError, OSError, httpx.HTTPError):
+            return None
+        if client and ttl > 0:
+            self.documents[client_id] = client, ttl
+        return client
+
     async def device_authorization(self, request: Request):
         form = await _body(request)
-        client_id = form.get("client_id", "")
-        try:
-            name, uris, _ = self.clients.loads(client_id)
-        except BadData:
+        if _unexpected_auth(request, form):
             return _error("invalid_client")
-        if uris:
+        client_id = form.get("client_id", "")
+        client = await self._client(client_id)
+        if not client:
+            return _error("invalid_client")
+        if DEVICE_GRANT not in client.grants:
             return _error("unauthorized_client")
         if form.get("resource") != self.resource:
             return _error("invalid_target")
@@ -219,7 +311,9 @@ class AgentOAuth:
                 break
         ticket = secrets.token_hex(16)
         device_code = secrets.token_urlsafe(32)
-        self.devices[_digest(device_code)] = Device(client_id, name, ticket, user_code)
+        self.devices[_digest(device_code)] = Device(
+            client_id, client.name, ticket, user_code
+        )
         return JSONResponse(
             {
                 "device_code": device_code,
@@ -268,11 +362,12 @@ class AgentOAuth:
         state = p.get("state", "")
         if len(p.multi_items()) != len(p) or len(client_id) > 5000 or len(state) > 1024:
             return _error("invalid_request")
-        try:
-            name, uris, _ = self.clients.loads(client_id)
-        except BadData:
+        client = await self._client(client_id)
+        if not client:
             return _error("invalid_client")
-        if _callback(redirect) not in map(_callback, uris):
+        if "authorization_code" not in client.grants:
+            return _error("unauthorized_client")
+        if _callback(redirect) not in map(_callback, client.redirects):
             return _error("invalid_request")
         if p.get("response_type") != "code":
             return self._return(redirect, state, error="unsupported_response_type")
@@ -285,7 +380,9 @@ class AgentOAuth:
         if p.get("scope", "gist") != "gist":
             return self._return(redirect, state, error="invalid_scope")
         ticket = secrets.token_hex(16)
-        self.pending[ticket] = Approval(client_id, name, redirect, state, challenge)
+        self.pending[ticket] = Approval(
+            client_id, client.name, redirect, state, challenge
+        )
         return RedirectResponse(f"/oauth/consent/{ticket}", status_code=303)
 
     def _approval(self, ticket):
@@ -314,6 +411,9 @@ class AgentOAuth:
             owner,
             nonce=nonce,
             approval=approval,
+            metadata_host=cimd.metadata_host(approval.client_id)
+            if approval.client_id.startswith("https://")
+            else None,
         )
 
     async def decide(self, request: Request):
@@ -346,6 +446,8 @@ class AgentOAuth:
 
     async def token(self, request: Request):
         form = await _body(request)
+        if _unexpected_auth(request, form):
+            return _error("invalid_client")
         if form.get("grant_type") == DEVICE_GRANT:
             return self._poll(form)
         if form.get("grant_type") != "authorization_code":

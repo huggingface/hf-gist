@@ -13,6 +13,10 @@
   <dl>
     <dt>App name · supplied by the app, unverified</dt>
     <dd><bdi>{{ approval.client_name }}</bdi></dd>
+    {% if metadata_host %}
+    <dt>Metadata host · does not verify the app</dt>
+    <dd><code dir="ltr">{{ metadata_host }}</code></dd>
+    {% endif %}
     {% if approval.user_code %}
     <dt>Match this code with your terminal</dt>
     <dd><code id="user-code" dir="ltr">{{ approval.user_code }}</code></dd>

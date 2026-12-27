@@ -79,8 +79,9 @@ Neither endpoint bypasses the publishing allowlist or ownership checks.
 
 ### Choose how to approve access
 
-hf-gist supports two OAuth flows for native clients with dynamic registration.
-The client chooses which to use, independently of the endpoint above.
+hf-gist supports two OAuth flows for public native clients. Clients can use
+a hosted Client ID Metadata Document (CIMD) or dynamic registration (DCR).
+The client chooses the flow independently of the endpoint above.
 
 - **Device code:** open the approval link, or visit the verification address
   on another device and enter the short code. A prefilled link saves typing,
@@ -90,8 +91,10 @@ The client chooses which to use, independently of the endpoint above.
   address. After approval the browser returns to the client on the same
   machine (authorization code with S256 PKCE).
 
-Sign in with an allowlisted Hugging Face account. Check the application and
-permissions. Reject unexpected requests. The `gist` permission includes listing
+Sign in with an allowlisted Hugging Face account. The app supplies its own
+name. For CIMD, check the metadata host too. It tells you where hf-gist found
+the description, not which program started the request. Reject unexpected
+requests. The `gist` permission includes listing
 your gists, publishing, editing, deleting and viewing metrics. An approved
 client receives an **hf-gist credential**, not your Hugging Face OAuth token.
 It lasts up to eight hours or until the Space restarts, with no refresh token.
@@ -136,13 +139,14 @@ Try asking:
 
 To test sign-in without publishing, ask “List my gists.” In the live
 terminal, open the approval link (**Ctrl+Y** copies it) or enter the short
-code on another device. Confirm that the code matches before approving.
+code on another device. Drag across the code or press **Ctrl+K** to copy it.
+The hyphen is optional. Confirm that the code matches before approving.
 The original request resumes automatically. To prefer a browser callback,
 prefix the command with `FAST_AGENT_MCP_DEVICE_CODE=0`.
 
 ![fast-agent pauses a publish request and offers a code and approval link.](docs/oauth-device.png)
 
-<img src="docs/oauth-consent.png" width="340" alt="hf-gist shows the matching code, account and permissions before granting access.">
+<img src="docs/oauth-consent.png" width="340" alt="hf-gist shows the metadata host, matching code, account and permissions before granting access.">
 
 *Local demonstration with a test account. Use the URL and code from your own
 client, not the localhost address shown here.*
@@ -233,12 +237,44 @@ MCP grants are checked locally against the allowlist on each protected call.
 Agent OAuth requires no additional Space settings. Use the canonical Space
 host for MCP discovery, not a custom-domain alias.
 
-For device clients, discover `device_authorization_endpoint` at
-`/.well-known/oauth-authorization-server`. Register a separate public client
-with `client_name`, `token_endpoint_auth_method: "none"` and `grant_types:
-["urn:ietf:params:oauth:grant-type:device_code"]` (no redirect URIs).
-Form-POST `client_id`, `scope=gist` and `resource` (the canonical `/mcp` URL,
-without query parameters) to that endpoint. Show the `user_code` and
+**Client discovery.** `/.well-known/oauth-authorization-server` advertises
+`client_id_metadata_document_supported: true` and `registration_endpoint`.
+With [CIMD draft-03](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03),
+use the document's exact HTTPS URL as `client_id` throughout, without calling
+`/register`. One document can support both flows, for example:
+
+```json
+{
+  "client_id": "https://fast-agent.ai/oauth/client-v3.json",
+  "client_name": "fast-agent",
+  "application_type": "native",
+  "token_endpoint_auth_method": "none",
+  "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+  "response_types": ["code"],
+  "redirect_uris": ["http://127.0.0.1/callback"]
+}
+```
+
+hf-gist uses only the supported grants; it never issues refresh tokens.
+Device access requires the explicit device grant. For device-only CIMD, omit
+`redirect_uris` and `response_types` (an explicit empty response list is
+invalid). For browser authorization, register HTTP loopback callbacks.
+Only the port may vary on a loopback IP; `localhost` must match exactly.
+The token request must repeat the actual redirect URI, including the port.
+
+Use a public DNS name on port 443 and a non-root path of unreserved characters
+and slashes, without dot segments, query or fragment. Serve uncompressed JSON
+directly (HTTP 200, at most 5 KiB). hf-gist checks all DNS answers, connects to
+a checked IP with TLS for the original host, and follows no redirects. Fetches
+time out after four seconds. Valid metadata may be cached for up to five minutes.
+Invalid metadata fails locally; the server does not redirect or switch to DCR.
+
+**Device requests.** With DCR instead of CIMD, register a separate public
+client with `client_name`, `token_endpoint_auth_method: "none"` and
+`grant_types: ["urn:ietf:params:oauth:grant-type:device_code"]` (no redirect
+URIs). With either method, form-POST `client_id`, `scope=gist` and `resource`
+(the canonical `/mcp` URL, without query parameters) to the advertised
+`device_authorization_endpoint`. Show the `user_code` and
 `verification_uri`, optionally linking to `verification_uri_complete`. Keep
 `device_code` secret. Form-POST it to the token endpoint with `client_id`,
 the same `resource` and the device grant URN as `grant_type`. Wait `interval`

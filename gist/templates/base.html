@@ -71,7 +71,7 @@
   <p>Add this URL to your MCP client as a <strong>Streamable HTTP</strong> server:</p>
   <div class="copybox"><code>{{ endpoint }}</code><button class="btn plain" aria-label="Copy MCP URL" data-copy="{{ endpoint }}">{{ icon('copy') }}</button></div>
   <p>Read public gists without signing in. Publishing is invite-only.</p>
-  <p><strong>OAuth:</strong> For native clients with PKCE and a loopback callback, use just the URL above and sign in when prompted. If your client needs sign-in at setup, use <code>{{ endpoint }}?auth=required</code> instead.</p>
+  <p><strong>OAuth:</strong> For native clients with device authorization or a PKCE loopback callback, use just the URL above and sign in when prompted. Both client metadata documents (CIMD) and dynamic registration are supported. If your client needs sign-in at setup, use <code>{{ endpoint }}?auth=required</code> instead.</p>
   <p><strong>Other clients:</strong> Set the <code>Authorization</code> header to <code>Bearer &lt;HF_TOKEN&gt;</code> with a dedicated <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">fine-grained Hugging Face token</a>. No extra permissions needed.</p>
   <p class="fine">Keep tokens in your client’s secret store, never in a prompt or gist.</p>
   <p>Ask your agent to use the <strong>hf-gist</strong> skill to publish a report and return its link.</p>

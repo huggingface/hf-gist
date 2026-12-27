@@ -24,7 +24,7 @@ CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 
 
 def simulate_hub(app, origin):
-    """Only replace the upstream identity provider. Authlib still performs the exchange."""
+    """Simulate the upstream identity provider. Authlib still performs the exchange."""
     provider = origin.replace("localhost", "127.0.0.1") + "/hf"
     app.state.auth.hf.server_metadata.update(
         authorization_endpoint=provider + "/authorize",
@@ -84,12 +84,33 @@ async def approve(url, code=None):
 )
 @pytest.mark.parametrize("required", [False, True])
 @pytest.mark.parametrize("device", [False, True])
-async def test_cli_oauth(tmp_path, monkeypatch, required, device):
+@pytest.mark.parametrize("cimd", [False, True], ids=["dcr", "cimd"])
+async def test_cli_oauth(tmp_path, monkeypatch, required, device, cimd):
     monkeypatch.delenv("SPACE_ID", raising=False)
     monkeypatch.delenv("OAUTH_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("GIST_ALLOWLIST", "alice")
     monkeypatch.setenv("OAUTH_CLIENT_ID", "fixture")
     monkeypatch.setenv("SPACE_SIGNING_SECRET", "test-only")
+    document = "https://native.example/oauth/client.json"
+    fetched = []
+
+    async def fetch_metadata(client_id):
+        fetched.append(client_id)
+        return {
+            "client_id": document,
+            "client_name": "fast-agent",
+            "application_type": "native",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code",
+            ],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }, 300
+
+    monkeypatch.setattr("gist.cimd.fetch_metadata", fetch_metadata)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -97,9 +118,12 @@ async def test_cli_oauth(tmp_path, monkeypatch, required, device):
         app = create_app(tmp_path / "data", origin)
         simulate_hub(app, origin)
         calls = []
+        registrations = []
 
         @app.middleware("http")
         async def observe(request, call_next):
+            if request.url.path == "/register":
+                registrations.append(await request.json())
             if request.url.path != "/mcp":
                 return await call_next(request)
             body = await request.json()
@@ -119,10 +143,14 @@ async def test_cli_oauth(tmp_path, monkeypatch, required, device):
                         await task
                         pytest.fail("Local server did not start")
                     await asyncio.sleep(0.05)
-                await run_cli(tmp_path, origin, port, required, device)
+                await run_cli(
+                    tmp_path, origin, port, required, device, document if cimd else ""
+                )
         finally:
             server.should_exit = True
             await task
+    assert fetched == ([document] if cimd else [])
+    assert len(registrations) == (0 if cimd else 1)
     assert calls[0] == ("server/discover", 401 if required else 200)
     assert [s for name, s in calls if name == "hf_gist_create"] == (
         [200] if required else [401, 200]
@@ -131,7 +159,7 @@ async def test_cli_oauth(tmp_path, monkeypatch, required, device):
     assert len(list((tmp_path / "data" / "commits").iterdir())) == 1
 
 
-async def run_cli(home, origin, port, required, device):
+async def run_cli(home, origin, port, required, device, document):
     prefix = f"localhost_{port}_mcp__hf_gist_"
     code = (
         f"post = await {prefix}create(title='Test', markdown='Hello')\n"
@@ -153,6 +181,7 @@ async def run_cli(home, origin, port, required, device):
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(home),
+            "FAST_AGENT_OAUTH_CLIENT_METADATA_URL": document,
             **({} if device else {"FAST_AGENT_MCP_DEVICE_CODE": "0"}),
             "COLUMNS": "3000",
             "NO_COLOR": "1",

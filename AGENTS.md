@@ -148,10 +148,13 @@ domain appears signed out and may count as a reader. MCP tools accept gist
 URLs on either configured host.
 
 **Interactive agent:** Use the canonical `.hf.space` origin with no explicit
-`Authorization` header. Native clients can use dynamic registration with
-either device authorization (verify the matching code) or S256 PKCE with
-an HTTP loopback callback. The existing Space login handles HF identity;
-do not register the agent's loopback URL with HF.
+`Authorization` header. Public native clients can use a hosted Client ID
+Metadata Document (CIMD) or dynamic registration with either device
+authorization (verify the matching code) or S256 PKCE with an HTTP loopback
+callback. The existing Space login handles HF identity; do not register the
+agent's loopback URL with HF. CIMD needs outbound DNS and direct public HTTPS
+on port 443, not new Space variables. See [README](README.md) for the document
+requirements.
 
 ```bash
 fast-agent go --url https://YOUR-SPACE-HOST/mcp --ptc-search
@@ -160,7 +163,8 @@ fast-agent go --url 'https://YOUR-SPACE-HOST/mcp?auth=required' --ptc-search
 ```
 
 Test by asking for your gist list. Only approve an expected request. Client
-names are self-reported. Each approval permits all the owner's MCP operations,
+names are self-reported. The CIMD host identifies the metadata source, not
+the running program. Each approval permits all the owner's MCP operations,
 including deletion. Use **Disconnect agents** from the signed-in account menu
 to revoke all your app-issued credentials. They are held by digest in memory
 and last at most eight hours, not across restarts. Browser logout and upstream

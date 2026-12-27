@@ -1,5 +1,6 @@
-"""Browser-to-native MCP OAuth. Mock only the upstream HF endpoints."""
+"""Browser-to-native MCP OAuth. Mock upstream HF and client metadata endpoints."""
 
+import asyncio
 import re
 import secrets
 import shutil
@@ -10,9 +11,11 @@ import httpx
 import httpx2
 import pytest
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
+from gist.agent_oauth import AgentOAuth
 from gist.web import create_app
 
 BASE = "https://team-gist.hf.space"
@@ -62,10 +65,14 @@ def register(c, base=BASE, callback=CALLBACK):
         },
     )
     assert result.status_code == 201
+    return authorization(result.json()["client_id"], base, callback)
+
+
+def authorization(client_id, base=BASE, callback=CALLBACK):
     verifier = secrets.token_urlsafe(64)
     return {
         "response_type": "code",
-        "client_id": result.json()["client_id"],
+        "client_id": client_id,
         "redirect_uri": callback,
         "resource": base + "/mcp",
         "scope": "gist",
@@ -80,6 +87,10 @@ def approval(c, params):
     assert start.status_code == 303
     page = signed_in(c, start.headers["location"])
     assert "fast-agent" in page.text and params["redirect_uri"] in page.text
+    if params["client_id"].startswith("https://"):
+        assert "Metadata host" in page.text and "fast-agent.ai" in page.text
+    else:
+        assert "Metadata host" not in page.text
     return re.search('name="nonce" value="([^"]+)"', page.text)[1]
 
 
@@ -102,8 +113,8 @@ def signed_in(c, url):
     return page
 
 
-def issue(c):
-    p, verifier = register(c)
+def issue(c, client_id=None):
+    p, verifier = authorization(client_id) if client_id else register(c)
     nonce = approval(c, p)
     result = c.post(
         "/oauth/consent", headers=ORIGIN, data={"nonce": nonce, "decision": "allow"}
@@ -339,10 +350,12 @@ def start_device(c, base=BASE):
     assert registration.status_code == 201
     client = registration.json()
     assert client["grant_types"] == [DEVICE_GRANT] and not client.get("redirect_uris")
-    params = {"client_id": client["client_id"], "resource": base + "/mcp"}
-    issued = c.post(
-        meta["device_authorization_endpoint"], data=params | {"scope": "gist"}
-    )
+    return request_device(c, client["client_id"], base)
+
+
+def request_device(c, client_id, base=BASE):
+    params = {"client_id": client_id, "resource": base + "/mcp"}
+    issued = c.post(base + "/device_authorization", data=params | {"scope": "gist"})
     assert issued.headers["cache-control"] == "no-store"
     device = issued.json()
     assert device["interval"] == 2 and device["expires_in"] == 300
@@ -356,11 +369,15 @@ def start_device(c, base=BASE):
     }
 
 
-def device_decision(c, device, decision="allow"):
+def device_decision(c, device, decision="allow", host=None):
     url = device["verification_uri_complete"]
     page = signed_in(c, url)
     assert "fast-agent" in page.text and device["user_code"] in page.text
     assert "Local callback" not in page.text and device["device_code"] not in page.text
+    if host:
+        assert "Metadata host" in page.text and host in page.text
+    else:
+        assert "Metadata host" not in page.text
     nonce = re.search('name="nonce" value="([^"]+)"', page.text)[1]
     form = {"nonce": nonce, "decision": decision}
     assert c.post("/oauth/consent", data=form).status_code == 403
@@ -495,3 +512,143 @@ def test_mobile_device_code_entry(site):
         assert page.inner_text("main h1") == "Agent connected"
         assert "access_token" in c.post("/token", data=poll).json()
         browser.close()
+
+
+CLIENT_URL = "https://fast-agent.ai/oauth/client-v3.json"
+METADATA = {
+    "client_id": CLIENT_URL,
+    "client_name": "fast-agent",
+    "application_type": "native",
+    "grant_types": ["authorization_code", "refresh_token", DEVICE_GRANT],
+    "response_types": ["code"],
+    "redirect_uris": ["http://127.0.0.1/callback"],
+    "token_endpoint_auth_method": "none",
+}
+
+
+@pytest.fixture
+def fetch(monkeypatch):
+    fetch = AsyncMock(return_value=(METADATA, 300))
+    monkeypatch.setattr("gist.cimd.fetch_metadata", fetch)
+    return fetch
+
+
+def test_cimd_both_grants_consent_and_cache(client, fetch):
+    meta = client.get("/.well-known/oauth-authorization-server").json()
+    assert meta["client_id_metadata_document_supported"] is True
+    assert meta["registration_endpoint"] == BASE + "/register"
+    assert meta["device_authorization_endpoint"] == BASE + "/device_authorization"
+
+    form = issue(client, CLIENT_URL)
+    assert client.post("/token", data=form).status_code == 200
+    device, poll = request_device(client, CLIENT_URL)
+    device_decision(client, device, host="fast-agent.ai")
+    wrong = poll | {"client_id": CLIENT_URL.upper()}
+    assert client.post("/token", data=wrong).json()["error"] == "invalid_grant"
+    assert client.post("/token", data=poll).status_code == 200
+    fetch.assert_awaited_once_with(CLIENT_URL)
+
+
+def test_cimd_pkce_and_exact_exchange_binding(client, fetch):
+    params, _ = authorization(CLIENT_URL)
+    for redirect in ("http://localhost:3030/callback", CALLBACK + "/other"):
+        r = client.get("/authorize", params=params | {"redirect_uri": redirect})
+        assert r.status_code == 400 and "location" not in r.headers
+    r = client.get("/authorize", params=params | {"code_challenge_method": "plain"})
+    assert "error=invalid_request" in r.headers["location"]
+    for change in (
+        {"client_id": CLIENT_URL + "2"},
+        {"redirect_uri": "http://127.0.0.1:4532/callback"},
+        {"code_verifier": "x" * 64},
+    ):
+        exchange = issue(client, CLIENT_URL) | change
+        assert client.post("/token", data=exchange).json()["error"] == "invalid_grant"
+    form = issue(client, CLIENT_URL)
+    for extra in ({"client_secret": ""}, {"client_assertion": "x"}):
+        assert (
+            client.post("/token", data=form | extra).json()["error"] == "invalid_client"
+        )
+    r = client.post("/token", data=form, headers={"Authorization": "Basic abc"})
+    assert r.json()["error"] == "invalid_client"
+    r = client.post("/device_authorization", data=params | {"client_secret": "x"})
+    assert r.json()["error"] == "invalid_client"
+    fetch.assert_awaited_once_with(CLIENT_URL)
+
+
+def test_cimd_reject_invalid_metadata_before_redirect_or_device_issue(client, fetch):
+    params, _ = authorization(CLIENT_URL)
+    for change in (
+        {"client_id": "https://FAST-AGENT.ai/oauth/client-v3.json"},
+        {"client_name": "fake\nname"},
+        {"application_type": "web"},
+        {"client_secret": None},
+        {"client_secret_expires_at": 0},
+        {"jwks": {}},
+        {"token_endpoint_auth_method": "client_secret_post"},
+        {"token_endpoint_auth_methods_supported": ["client_secret_basic", "none"]},
+        {"token_endpoint_auth_methods_supported": []},
+        {"scope": "other"},
+        {"response_types": ["token"]},
+        {"grant_types": [DEVICE_GRANT], "response_types": []},
+        {"response_types": "code"},
+        {"grant_types": ["refresh_token"]},
+        {"grant_types": [[], DEVICE_GRANT]},
+        {"grant_types": DEVICE_GRANT},
+        {"redirect_uris": []},
+        {"redirect_uris": [CALLBACK, "https://example.org/callback"]},
+    ):
+        fetch.return_value = METADATA | change, 300
+        for r in (
+            client.get("/authorize", params=params),
+            client.post("/device_authorization", data=params),
+        ):
+            assert r.status_code == 400 and r.json()["error"] == "invalid_client"
+            assert "location" not in r.headers
+    fetch.side_effect = [
+        TimeoutError(),
+        httpx.ConnectError("TLS failure"),
+        (METADATA, 300),
+    ]
+    for _ in range(2):
+        r = client.get("/authorize", params=params)
+        assert r.status_code == 400 and "location" not in r.headers
+    assert client.get("/authorize", params=params).status_code == 303
+
+
+def test_cimd_grants_do_not_imply_each_other(client, fetch):
+    params, _ = authorization(CLIENT_URL)
+    fetch.return_value = (
+        {
+            "client_id": CLIENT_URL,
+            "redirect_uris": [CALLBACK],
+        },
+        0,
+    )
+    assert client.get("/authorize", params=params).status_code == 303
+    r = client.post("/device_authorization", data=params)
+    assert r.json()["error"] == "unauthorized_client"
+    fetch.return_value = METADATA | {"grant_types": [DEVICE_GRANT]}, 0
+    r = client.get("/authorize", params=params)
+    assert r.json()["error"] == "unauthorized_client" and "location" not in r.headers
+    fetch.return_value = DEVICE_CLIENT | {"client_id": CLIENT_URL}, 0
+    request_device(client, CLIENT_URL)
+    assert fetch.await_count == 4
+
+
+async def test_cimd_saturation_fails_closed(fetch):
+    server = AgentOAuth(FastAPI(), Mock(base_url=BASE, secret="test"), None)
+    release = asyncio.Event()
+
+    async def busy(client_id):
+        await release.wait()
+        return METADATA, 300
+
+    fetch.side_effect = busy
+    tasks = [asyncio.create_task(server._client(CLIENT_URL)) for _ in range(4)]
+    await asyncio.sleep(0)
+    try:
+        assert await asyncio.wait_for(server._client(CLIENT_URL), 1) is None
+        assert fetch.await_count == 4
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
