@@ -12,6 +12,8 @@ from fastapi import FastAPI, HTTPException, Request
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
+AGENT_PREFIX = "hfg_mcp_"
+
 
 class Auth:
     def __init__(self, app: FastAPI, base_url: str, *, multi_host: bool = False):
@@ -27,9 +29,10 @@ class Auth:
         secret = os.environ.get("SPACE_SIGNING_SECRET")
         if os.getenv("SPACE_ID") and not secret:
             raise RuntimeError("SPACE_SIGNING_SECRET is required")
+        self.secret = secret or secrets.token_urlsafe(48)
         app.add_middleware(
             SessionMiddleware,
-            secret_key=secret or secrets.token_urlsafe(48),
+            secret_key=self.secret,
             max_age=8 * 3600,
             https_only=base_url.startswith("https:"),
             session_cookie="hf_gist",
@@ -49,7 +52,10 @@ class Auth:
         async def login(request: Request, target: str = "/"):
             if not client_id:
                 raise HTTPException(503, "HF sign-in is not configured on this host.")
-            if not re.fullmatch(r"/new|/g/[a-f0-9]{32}/edit", target):
+            if not re.fullmatch(
+                r"/new|/g/[a-f0-9]{32}/edit|/oauth/device|/oauth/consent/[a-f0-9]{32}",
+                target,
+            ):
                 target = "/"
             # Set OAuth state only on the callback origin. A distinct path keeps
             # this to one hop even when the proxy rewrites the Host header.
@@ -83,6 +89,11 @@ class Auth:
                 raise HTTPException(
                     401, "Sign-in expired or cancelled. Please try again."
                 ) from None
+            identity = token.get("userinfo")
+            if identity and identity.get("sub") != profile.get("sub"):
+                raise HTTPException(
+                    401, "The HF profile does not match the signed identity."
+                )
             owner = self.check(profile.get("preferred_username"))
             request.session.clear()
             request.session.update(owner=owner, expires=time.time() + 8 * 3600)
@@ -112,6 +123,7 @@ class Auth:
         if (
             scheme.lower() != "bearer"
             or not token
+            or token.startswith(AGENT_PREFIX)
             or not token.isascii()
             or not token.isprintable()
             or " " in token

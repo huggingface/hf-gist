@@ -258,8 +258,18 @@ def test_image_media_or_composable_upload(client):
 
 
 def test_reject_unknown_inputs_and_missing_auth(client):
-    call(client, "list", user=None, error="401")
-    call(client, "create", user=None, title="Hey", markdown="", error="401")
+    for name, args in [("list", {}), ("create", {"title": "Hey", "markdown": ""})]:
+        response = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "hf_gist_" + name, "arguments": args},
+            },
+        )
+        assert response.status_code == 401
+        assert "resource_metadata=" in response.headers["www-authenticate"]
     call(
         client,
         "create",
@@ -413,7 +423,10 @@ def test_stream_limits_and_http_guards(client, monkeypatch):
         return iter([data[:8], data[8:]])
 
     data = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
-    assert client.post("/mcp", headers=headers, content=chunks(data)).status_code == 413
+    # A large first publish must be able to step up before buffering the body.
+    response = client.post("/mcp", headers=headers, content=chunks(data))
+    assert response.status_code == 401
+    assert "resource_metadata=" in response.headers["www-authenticate"]
     assert (
         client.post(
             "/mcp",

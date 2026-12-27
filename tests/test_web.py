@@ -163,9 +163,12 @@ def test_publish_through_browser_read_through_mcp(app, tmp_path):
                         "arguments": {"id": doc["uri"]},
                     },
                 },
-            ).json()["result"]
+            )
 
-        assert mcp("get")["structuredContent"]["markdown"] == data["markdown"]
+        assert (
+            mcp("get").json()["result"]["structuredContent"]["markdown"]
+            == data["markdown"]
+        )
         sign_in(client, "bob")
         assert client.get(api + "/stats").status_code == 403
         assert client.get(url + "/edit").status_code == 403
@@ -177,7 +180,7 @@ def test_publish_through_browser_read_through_mcp(app, tmp_path):
             == 403
         )
         sign_in(client)
-        assert mcp("stats")["isError"]  # no cookie auth via MCP
+        assert mcp("stats").status_code == 401  # no cookie auth via MCP
         assert client.get(api + "/stats").json() == {"views": 1, "today": 1}
     with TestClient(create_app(tmp_path, URL), base_url=URL) as client:
         sign_in(client)

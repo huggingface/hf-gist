@@ -42,6 +42,7 @@
       <div>
         <a class="btn plain" href="/">{{ icon('text', 16) }}My gists</a>
         <a class="btn plain" href="/new">{{ icon('plus', 16) }}New gist</a>
+        <button class="btn plain" data-modal="disconnect">{{ icon('agent', 16) }}Disconnect agents</button>
         <button class="btn plain" id="logout">{{ icon('logout', 16) }}Sign out</button>
       </div>
     </details>
@@ -69,10 +70,24 @@
   <h2 id="agent-title">Connect your agent</h2>
   <p>Add this URL to your MCP client as a <strong>Streamable HTTP</strong> server:</p>
   <div class="copybox"><code>{{ endpoint }}</code><button class="btn plain" aria-label="Copy MCP URL" data-copy="{{ endpoint }}">{{ icon('copy') }}</button></div>
-  <p>Anyone can read a public gist. Publishing is invite-only. Set the <code>Authorization</code> header to <code>Bearer &lt;HF_TOKEN&gt;</code> with a <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">fine-grained Hugging Face token</a>. No extra permissions needed.</p>
-  <p>Ask your agent to use the <strong>hf-gist</strong> skill to publish a report and return its link.</p>
+  <p>Read public gists without signing in. Publishing is invite-only.</p>
+  <p><strong>OAuth:</strong> For native clients with PKCE and a loopback callback, use just the URL above and sign in when prompted. If your client needs sign-in at setup, use <code>{{ endpoint }}?auth=required</code> instead.</p>
+  <p><strong>Other clients:</strong> Set the <code>Authorization</code> header to <code>Bearer &lt;HF_TOKEN&gt;</code> with a dedicated <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">fine-grained Hugging Face token</a>. No extra permissions needed.</p>
   <p class="fine">Keep tokens in your client’s secret store, never in a prompt or gist.</p>
+  <p>Ask your agent to use the <strong>hf-gist</strong> skill to publish a report and return its link.</p>
 </dialog>
+{% if owner %}
+<dialog class="sheet" id="disconnect" aria-labelledby="disconnect-title">
+  <h2 id="disconnect-title">Disconnect all agents?</h2>
+  <p>This revokes all hf-gist OAuth tokens for <strong>{{ owner }}</strong>. Agents using those tokens will need to sign in again.</p>
+  <p>Hugging Face tokens are not revoked. Agents using them will still have access.</p>
+  <p class="error" role="alert"></p>
+  <div class="tools">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn destructive" id="confirm-disconnect">Disconnect all</button>
+  </div>
+</dialog>
+{% endif %}
 <dialog class="sheet" id="copy-manually" aria-labelledby="copy-title">
   <button class="btn plain close" aria-label="Close" data-close>{{ icon('x') }}</button>
   <h2 id="copy-title">Copy link</h2>

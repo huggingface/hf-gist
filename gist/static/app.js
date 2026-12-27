@@ -77,6 +77,27 @@ const gist = (() => {
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") account.open = false;
     });
+    const disconnect = $("#disconnect");
+    const submit = $("#confirm-disconnect");
+    const error = disconnect.querySelector(".error");
+    disconnect.onclose = () => {
+      error.textContent = "";
+      account.open = false;
+      account.querySelector("summary").focus();
+    };
+    submit.onclick = async () => {
+      submit.disabled = true;
+      try {
+        await mutate("/oauth/disconnect", "POST");
+        disconnect.close();
+        notify("All hf-gist OAuth tokens revoked");
+      } catch (e) {
+        if (disconnect.open) error.textContent = e.message;
+        else notify(e.message);
+      } finally {
+        submit.disabled = false;
+      }
+    };
     $("#logout").onclick = async () => {
       if ($("#editor") && !confirm("Sign out and discard any unsaved changes?")) return;
       try {

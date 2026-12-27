@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Connect an agent · hf-gist{% endblock %}
+{% block metadata %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+{% block content %}
+<main class="consent wrap paper">
+  <header>
+    <div class="badge">{{ icon('agent', 26) }}</div>
+    <div>
+      <h1>{% if decision == 'allow' %}Agent connected{% elif decision == 'deny' %}Access denied{% else %}Connect an agent{% endif %}</h1>
+      Signed in as <strong>{{ owner }}</strong>
+    </div>
+  </header>
+  {% if decision %}
+  <p>You can close this tab and return to your terminal.</p>
+  {% else %}
+  <p><label for="agent-code">Enter the code shown in your terminal.</label> Never use a code sent by someone else.</p>
+  {% if invalid %}<p class="error" role="alert">Invalid or expired code. Check your terminal and try again.</p>{% endif %}
+  <form method="post" action="/oauth/device">
+    <input id="agent-code" name="user_code" placeholder="XXXX-XXXX" required maxlength="9" autocapitalize="characters" spellcheck="false" autocomplete="off">
+    <button class="btn solid" type="submit">Continue</button>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}

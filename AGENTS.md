@@ -147,7 +147,25 @@ the state cookie. Sessions stay on that host, so an author opening the custom
 domain appears signed out and may count as a reader. MCP tools accept gist
 URLs on either configured host.
 
-**Agent publisher:** Use a separate minimally scoped [HF user token](https://huggingface.co/settings/tokens)
+**Interactive agent:** Use the canonical `.hf.space` origin with no explicit
+`Authorization` header. Native clients need dynamic client registration, S256
+PKCE and an HTTP loopback callback. The existing Space login handles HF
+identity; do not register the agent's loopback URL with HF.
+
+```bash
+fast-agent go --url https://YOUR-SPACE-HOST/mcp --ptc-search
+# Or sign in on connection rather than on the first protected call:
+fast-agent go --url 'https://YOUR-SPACE-HOST/mcp?auth=required' --ptc-search
+```
+
+Test by asking for your gist list. Only approve an expected request. Client
+names are self-reported. Each approval permits all the owner's MCP operations,
+including deletion. Use **Disconnect agents** from the signed-in account menu
+to revoke all your app-issued credentials. They are held by digest in memory
+and last at most eight hours, not across restarts. Browser logout and upstream
+HF logout do not revoke them. The HF allowlist still applies.
+
+**Unattended agent or client without compatible OAuth:** Use a separate minimally scoped [HF user token](https://huggingface.co/settings/tokens)
 for an allowlisted user. No Hub write scope is needed. Only send this token
 to a Space you trust: its server receives the token and checks `whoami-v2`.
 Set `HF_TOKEN` using the MCP client's secret manager or environment. For

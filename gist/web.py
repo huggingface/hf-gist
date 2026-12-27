@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as HTTPError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Route
 
+from .agent_oauth import AgentOAuth
 from .auth import Auth
 from .card import social_card
 from .dataset import DatasetQuery
@@ -151,8 +152,15 @@ def create_app(root=None, base_url=None):
     async def policy(request, call_next):
         response = await guarded_request(request, call_next)
         h = response.headers
-        h["Content-Security-Policy"] = CSP
-        h["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith(("/oauth/consent", "/oauth/device")):
+            # Approval is top-level only. A successful POST redirects to loopback.
+            h["Content-Security-Policy"] = (
+                CSP.split("form-action")[0] + "frame-ancestors 'none'"
+            )
+            h["Referrer-Policy"] = "same-origin"
+        else:
+            h["Content-Security-Policy"] = CSP
+            h["Referrer-Policy"] = "no-referrer"
         h["X-Content-Type-Options"] = "nosniff"
         h["X-Robots-Tag"] = "noindex, nofollow"
         path = request.url.path
@@ -173,9 +181,6 @@ def create_app(root=None, base_url=None):
     app.mount(ASSET_PREFIX, static, name="assets")
     app.mount("/static", static, name="static")
     app.add_api_route("/api/hub", hub.load, methods=["GET"])
-    mcp = build_mcp(store, auth.bearer, views.stats)
-    for path in ("/mcp", "/mcp/"):
-        app.router.routes.append(Route(path, mcp, methods=["GET", "POST", "DELETE"]))
 
     def page(request, template, owner, status=200, **context):
         return TEMPLATES.TemplateResponse(
@@ -184,6 +189,11 @@ def create_app(root=None, base_url=None):
             context={"owner": owner, "base_url": base_url, "status": status, **context},
             status_code=status,
         )
+
+    agents = AgentOAuth(app, auth, page)
+    mcp = build_mcp(store, agents.bearer, views.stats)
+    for path in ("/mcp", "/mcp/"):
+        app.router.routes.append(Route(path, mcp, methods=["GET", "POST", "DELETE"]))
 
     @app.exception_handler(HTTPError)
     async def error(request, exc):

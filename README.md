@@ -37,7 +37,45 @@ unavailable through the app. Cached files may remain for five minutes.
 ## Publish from an agent
 
 The standalone Streamable HTTP MCP server is at
-`https://evalstate-hf-gist.hf.space/mcp`. Example `fast-agent.yaml`:
+`https://evalstate-hf-gist.hf.space/mcp`. For a native client supporting OAuth
+with dynamic registration, S256 PKCE and a loopback callback, start with just
+the URL. With a fast-agent build supporting HTTP step-up authentication:
+
+```bash
+# Start anonymously; sign in on the first owner-only tool call.
+fast-agent go --url https://evalstate-hf-gist.hf.space/mcp --ptc-search
+
+# Require authentication during connection, even before public reads.
+fast-agent go --url 'https://evalstate-hf-gist.hf.space/mcp?auth=required' --ptc-search
+```
+
+Try asking it to list your gists. Follow the authorization link, sign in with
+an allowlisted HF account if prompted, and review the app and callback before
+choosing **Allow**. Only approve requests you initiated. The `gist` permission
+includes listing, publishing, editing, deleting and viewing metrics. The agent
+receives an hf-gist credential, not the HF OAuth token. Reuse is limited to
+eight hours or until server restart; the client needs a working keyring for
+reuse across processes. No refresh token is issued. Use the account menu →
+**Disconnect agents** to revoke all your hf-gist grants. Signing out of the
+browser alone does not revoke them.
+
+**Signing in from another device (RFC 8628).** With a fast-agent build
+supporting device authorization, use:
+
+```bash
+FAST_AGENT_MCP_DEVICE_CODE=1 fast-agent go --url https://evalstate-hf-gist.hf.space/mcp --ptc-search
+```
+
+Add `?auth=required` to the URL to sign in during connection. No port
+forwarding or callback paste is needed. Open the verification link on your
+phone (Ctrl+Y copies it in the live terminal). For the short URL,
+sign in and enter the code from your terminal; the complete link skips entry.
+Check that the code on the consent screen matches **your own terminal** and
+that you trust the app before choosing **Allow**. Deny unexpected requests,
+even if someone sends you a code or link. The request expires in five minutes.
+
+For unattended jobs or clients without this OAuth support, configure an
+explicit HF bearer token instead. Example `fast-agent.yaml`:
 
 ```yaml
 mcp:
@@ -133,7 +171,23 @@ Space variable `GIST_ALLOWLIST` containing exact comma-separated HF usernames.
 The Space supplies `SPACE_HOST`, `SPACE_SIGNING_SECRET`, `OAUTH_CLIENT_ID`
 and the optional `OAUTH_CLIENT_SECRET`. No account token is required on the
 Space. OAuth uses PKCE and `openid profile`; sessions last up to eight hours.
-Successful bearer identity checks are cached by token digest for 60 seconds.
+Successful Hub bearer identity checks are cached by token digest for 60 seconds.
+MCP grants are checked locally against the allowlist on each protected call.
+Agent OAuth requires no additional Space settings. Use the canonical Space
+host for MCP discovery, not a custom-domain alias.
+
+For device clients, discover `device_authorization_endpoint` at
+`/.well-known/oauth-authorization-server`. Register a separate public client
+with `client_name`, `token_endpoint_auth_method: "none"` and `grant_types:
+["urn:ietf:params:oauth:grant-type:device_code"]` (no redirect URIs).
+Form-POST `client_id`, `scope=gist` and `resource` (the canonical `/mcp` URL,
+without query parameters) to that endpoint. Show the `user_code` and
+`verification_uri`, optionally linking to `verification_uri_complete`. Keep
+`device_code` secret. Form-POST it to the token endpoint with `client_id`,
+the same `resource` and the device grant URN as `grant_type`. Wait `interval`
+(initially two seconds) between polls on `authorization_pending`, increase
+the interval by five seconds on each `slow_down`, and stop on success, expiry
+or any other error. No browser callback to the client is needed.
 
 The store writes immutable blobs, manifests and commit markers. Deletion writes
 a tombstone before object cleanup; failed cleanups retry at startup. Back up
@@ -152,6 +206,11 @@ Use `http://localhost:7860` or set `GIST_URL` explicitly and set `GIST_ROOT`
 to override `.data`. For browser OAuth, configure an HF OAuth client with the
 matching `/login/callback` URL. Run `uv run pytest` (browser test requires
 Chrome or Chromium). Tests use temporary storage and mock the OAuth provider.
+
+To exercise OAuth with a real fast-agent CLI and Chrome locally, run
+`FAST_AGENT_BIN=/absolute/path/to/fast-agent uv run pytest -q tests/test_fast_agent_oauth.py`.
+The test uses the passthrough model, a disposable home and local HF identity
+fixture. It does not use an HF login, model API key or deployed Space.
 
 `uv run deploy.py --space OWNER/NAME "commit message"` uploads to the specified
 existing Space. See [AGENTS.md](AGENTS.md) for provisioning, account access

@@ -472,18 +472,13 @@ class GistMCP:
             path = ".".join(map(str, loc))[:120] or "arguments"
             return _tool_error(f"Invalid arguments at {path}: {error['msg']}")
         try:
-            owner = None
-            if not op.public:
-                owner = await identify()
-                if not owner:
-                    raise HTTPException(
-                        401,
-                        "Configure Authorization: Bearer HF_TOKEN on the MCP connection.",
-                    )
+            owner = None if op.public else await identify()
             return await run_in_threadpool(
                 _execute, args, self.store, owner, self.stats
             )
         except HTTPException as exc:
+            if exc.status_code == 401:
+                raise
             message = f"{exc.status_code}: {exc.detail}"
             if exc.status_code == 409 and isinstance(args, RevisionCheck):
                 message += " For a revision conflict, read hf_gist_get and reconcile before retrying."
@@ -535,6 +530,19 @@ class GistMCP:
             case _:
                 raise ProtocolError(-32601, "Method not found")
 
+    def auth_error(self, exc, headers_in):
+        headers = {}
+        if exc.status_code == 401:
+            metadata = self.store.base_url + "/.well-known/oauth-protected-resource/mcp"
+            headers["WWW-Authenticate"] = (
+                f'Bearer resource_metadata="{metadata}", scope="gist"'
+            )
+            if headers_in.get("authorization"):
+                headers["WWW-Authenticate"] += ', error="invalid_token"'
+        return JSONResponse(
+            {"detail": exc.detail}, status_code=exc.status_code, headers=headers
+        )
+
     async def handle(self, request: Request):
         if request.method != "POST":
             return Response(status_code=405, headers={"Allow": "POST"})
@@ -555,22 +563,28 @@ class GistMCP:
             nonlocal owner
             if owner is None:
                 owner = await self.authenticate(headers.get("authorization"))
+            if not owner:
+                raise HTTPException(
+                    401,
+                    "Authorize your MCP client or supply a dedicated HF bearer token.",
+                )
             return owner
+
+        if request.query_params.get("auth") == "required":
+            try:
+                await identify()
+            except HTTPException as exc:
+                return self.auth_error(exc, headers)
 
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_REQUEST:
                 return Response(status_code=413)
             if not owner and len(raw) + len(chunk) > MAX_PUBLIC:
-                if not headers.get("authorization"):
-                    return Response(status_code=413)
                 try:
-                    if not await identify():
-                        return Response(status_code=401)
+                    await identify()
                 except HTTPException as exc:
-                    return JSONResponse(
-                        {"detail": exc.detail}, status_code=exc.status_code
-                    )
+                    return self.auth_error(exc, headers)
             raw.extend(chunk)
         reply = {"jsonrpc": "2.0", "id": None}
         try:
@@ -616,6 +630,8 @@ class GistMCP:
                 if method != "tools/call":
                     result.update(cacheScope="public", ttlMs=60_000)
             reply["result"] = result
+        except HTTPException as exc:
+            return self.auth_error(exc, headers)
         except ProtocolError as exc:
             reply["error"] = exc.error
         return JSONResponse(reply, headers={"Cache-Control": "no-store"})
