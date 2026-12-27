@@ -275,7 +275,7 @@
   width: 1.17em;
   height: 1.17em;
   vertical-align: -.22em;
-  background: url("/static/face.svg") center / contain no-repeat;
+  background: url("face.svg") center / contain no-repeat;
 }
 .hub-card > span::before {margin-right: .42em}
 .prose .hub-info:is(:hover,[aria-expanded=true]) {background: color-mix(in srgb, var(--yellow) 22%, transparent)}

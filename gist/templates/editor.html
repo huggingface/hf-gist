@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ 'Edit gist' if doc else 'New gist' }} · hf-gist{% endblock %}
-{% block head %}<script defer src="/static/editor.js"></script>{% endblock %}
+{% block head %}<script defer src="{{ assets }}/editor.js"></script>{% endblock %}
 {% block content %}
 <main class="wrap composer">
   <form id="editor" data-id="{{ doc.id if doc else '' }}" data-revision="{{ doc.revision if doc else 0 }}">

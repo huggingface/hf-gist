@@ -1,6 +1,7 @@
 """One application and one writer per mounted bucket."""
 
 import asyncio
+import hashlib
 import os
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -28,6 +29,14 @@ from .store import Store
 
 HERE = Path(__file__).parent
 TEMPLATES = Jinja2Templates(directory=HERE / "templates")
+# Version the small static bundle together so relative CSS URLs stay in sync.
+STATIC = HERE / "static"
+digest = hashlib.sha256()
+for asset in sorted(STATIC.iterdir()):
+    if asset.is_file():
+        digest.update(asset.name.encode() + b"\0" + asset.read_bytes() + b"\0")
+ASSET_PREFIX = "/static/" + digest.hexdigest()[:16]
+TEMPLATES.env.globals["assets"] = ASSET_PREFIX
 BODY_LIMIT = 24 * 1024**2
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
@@ -137,18 +146,23 @@ def create_app(root=None, base_url=None):
         h["Referrer-Policy"] = "no-referrer"
         h["X-Content-Type-Options"] = "nosniff"
         h["X-Robots-Tag"] = "noindex, nofollow"
-        h.setdefault(
-            "Cache-Control",
-            "public, max-age=60"
-            if request.url.path.startswith("/static/")
-            else "private, no-store",
-        )
+        path = request.url.path
+        if path.startswith("/static/") and response.status_code in {200, 206, 304}:
+            h["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+                if path.startswith(ASSET_PREFIX + "/")
+                else "public, max-age=60"
+            )
+        else:
+            h.setdefault("Cache-Control", "private, no-store")
         return response
 
     # Session middleware must run before the body-size/auth guard.
     auth = Auth(app, base_url)
     app.state.auth = auth
-    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    static = StaticFiles(directory=STATIC)
+    app.mount(ASSET_PREFIX, static, name="assets")
+    app.mount("/static", static, name="static")
     app.add_api_route("/api/hub", hub.load, methods=["GET"])
     mcp = build_mcp(store, auth.bearer, views.stats)
     for path in ("/mcp", "/mcp/"):

@@ -141,9 +141,19 @@ def test_static_assets(app):
     with TestClient(app, base_url=URL) as client:
         sign_in(client)
         for url in ("/", "/new"):
-            page = client.get(url).text
-            for asset in re.findall(r'(?:src|href)="(/static/[^"]+)"', page):
-                assert client.get(asset).is_success, asset
+            page = client.get(url)
+            assert page.headers["cache-control"] == "private, no-store"
+            assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
+            assert assets
+            for asset in assets:
+                response = client.get(asset)
+                assert response.is_success, asset
+                assert "immutable" in response.headers["cache-control"]
+                assert "set-cookie" not in response.headers
+        assert "immutable" not in client.get("/static/app.js").headers["cache-control"]
+        missing = client.get(assets[0] + ".missing")
+        assert missing.status_code == 404
+        assert missing.headers["cache-control"] == "private, no-store"
 
 
 async def test_hub_metadata(monkeypatch):

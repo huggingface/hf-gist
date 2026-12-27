@@ -8,19 +8,19 @@
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}hf-gist · Share Markdown with one link{% endblock %}</title>
   {% block metadata %}<meta name="description" content="Publish Markdown, charts and files from your browser or an MCP agent with your Hugging Face account.">{% endblock %}
-  <link rel="icon" href="/static/mark.svg">
-  <script src="/static/theme.js"></script>
-  <link rel="stylesheet" href="/static/app.css">
-  <link rel="stylesheet" href="/static/theme.css">
-  <link rel="stylesheet" href="/static/render.css">
-  <script defer src="/static/app.js"></script>
-  <script defer src="/static/render.js"></script>
+  <link rel="icon" href="{{ assets }}/mark.svg">
+  <script src="{{ assets }}/theme.js"></script>
+  <link rel="stylesheet" href="{{ assets }}/app.css">
+  <link rel="stylesheet" href="{{ assets }}/theme.css">
+  <link rel="stylesheet" href="{{ assets }}/render.css">
+  <script defer src="{{ assets }}/app.js"></script>
+  <script defer src="{{ assets }}/render.js"></script>
   {% block head %}{% endblock %}
 </head>
 <body>
 <header class="mast">
   <nav aria-label="Main">
-    <a href="/" class="brand"><img src="/static/mark.svg" alt="" width="40" height="40">hf-gist</a>
+    <a href="/" class="brand"><img src="{{ assets }}/mark.svg" alt="" width="40" height="40">hf-gist</a>
     <label class="theme btn plain" title="Appearance">
       <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
         <g class="system"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></g>

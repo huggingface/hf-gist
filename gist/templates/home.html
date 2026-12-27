@@ -6,7 +6,7 @@
   <section class="intro">
     <h1>Markdown in.<br>One <em>link</em> out.</h1>
     <p>Share experiment notes, charts and files in a public gist. Write in your browser or publish straight from your agent.</p>
-    <a class="btn solid login" href="/login"><img src="/static/face.svg" width="25" height="25" alt="">Sign in with Hugging Face</a>
+    <a class="btn solid login" href="/login"><img src="{{ assets }}/face.svg" width="25" height="25" alt="">Sign in with Hugging Face</a>
     <div class="invites">Publishing is invite-only.</div>
     <div class="connect">
       <button class="inline" data-modal="agents">{{ icon('agent', 19) }}Connect via MCP {{ icon('arrow', 15) }}</button>
@@ -72,7 +72,7 @@
   </dialog>
   {% else %}
   <section class="empty">
-    <img src="/static/mark.svg" width="68" height="68" alt="">
+    <img src="{{ assets }}/mark.svg" width="68" height="68" alt="">
     <h2>Start your first gist</h2>
     <p>Write Markdown, add a chart or drop in a file.<br>Publish to get a link you can share.</p>
     <a href="/new" class="btn">{{ icon('pencil', 16) }}Open editor</a>
