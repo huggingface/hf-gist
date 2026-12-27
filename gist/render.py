@@ -243,14 +243,19 @@ def _hub(url: str, hf_uri: bool = False) -> tuple[str, str] | None:
     }:
         return None
     path = parts.path.strip("/").split("/")
+    if path[0] == "papers":
+        if len(path) == 2 and (match := _PAPER.fullmatch(path[1])):
+            return "paper", match[1]
+        return None
+    if path[0] == "collections":
+        slug = "/".join(path[1:])
+        return ("collection", slug) if _valid_repo_id(slug) else None
     if path[0] in {
         "api",
         "docs",
         "blog",
         "organizations",
-        "collections",
         "settings",
-        "papers",
         "learn",
         "join",
         "tasks",

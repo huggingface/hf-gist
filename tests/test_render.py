@@ -131,6 +131,11 @@ def test_hub_metadata(prefix, kind):
         "https://huggingface.co.example.com/org/repo",
         "https://huggingface.co@x.invalid/org/repo",
         "https://huggingface.co/docs/hub",
+        "https://huggingface.co/papers/trending",
+        "https://huggingface.co/papers/2405.02730/extra",
+        "https://huggingface.co/collections/owner",
+        "https://huggingface.co/collections/owner/reviews-123/extra",
+        "https://hf.co/collections/owner/%2e%2e",
         "https://huggingface.co/api/models/foo/bar",
         "https://huggingface.co/spaces/org",
         "https://huggingface.co/a/..",
@@ -337,16 +342,36 @@ def test_hub_http_links_keep_the_destination(url, repo):
 
 
 @pytest.mark.parametrize(
+    ("kind", "resource", "canonical"),
+    [
+        ("paper", "2405.02730v2", "2405.02730"),
+        ("paper", "1301.0001", "1301.0001"),
+        ("collection", "owner/reviews-123", "owner/reviews-123"),
+    ],
+)
+def test_hf_site_previews(kind, resource, canonical):
+    uri = f"hf://{kind}s/{resource}"
+    web = f"https://hf.co/{kind}s/{resource}?query=1#section"
+    html = render(
+        f"{uri}, [named]({uri}) and <{uri}>. ![image]({uri}) [web]({web})", {}
+    )
+    assert html.count(f'href="https://huggingface.co/{kind}s/{canonical}"') == 3
+    assert f'href="{web}"' in html
+    assert html.count(f'data-hub-kind="{kind}"') == 4
+    assert html.count(f'data-hub-id="{canonical}"') == 4
+    assert html.count('class="hub-info"') == 4
+    assert "<img" not in html
+
+
+@pytest.mark.parametrize(
     ("path", "target"),
     [
-        ("collections/owner/reviews-123", "collections/owner/reviews-123"),
         ("docs", "docs"),
         ("docs/hub", "docs/hub"),
         (
             "docs/transformers/v4.0/en/main_classes/model.md#parameters",
             "docs/transformers/v4.0/en/main_classes/model#parameters",
         ),
-        ("papers/2405.02730v2", "papers/2405.02730"),
     ],
 )
 def test_hf_site_routes_are_links_only(path, target):

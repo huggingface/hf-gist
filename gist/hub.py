@@ -1,6 +1,7 @@
 """Unauthenticated public Hub metadata. Never fetch an author-supplied URL."""
 
 import asyncio
+import json
 import re
 import time
 from typing import Literal
@@ -29,7 +30,53 @@ def size(n):
     return f"{n:.1f} EB"
 
 
+def _site_metadata(kind, data):
+    def text(value, limit):
+        if not isinstance(value, str):
+            return ""
+        return " ".join(value[: limit * 4].split())[:limit]
+
+    title = text(data.get("title"), 160)
+    if not title:
+        return None
+    fields = {}
+    if kind == "paper":
+        desc = data.get("summary")
+        authors = data.get("authors")
+        if isinstance(authors, list):
+            names = [
+                text(a.get("name"), 90)
+                for a in authors[:4]
+                if isinstance(a, dict) and not a.get("hidden")
+            ]
+            if byline := ", ".join(filter(None, names)):
+                fields["Authors"] = byline[:90]
+        date_label, date = "Published", data.get("publishedAt")
+    else:
+        desc = data.get("description")
+        owner = data.get("owner")
+        if isinstance(owner, dict) and (name := text(owner.get("name"), 90)):
+            fields["Owner"] = name
+        items = data.get("items")
+        if isinstance(items, list):
+            fields["Items"] = f"{len(items):,}"
+        date_label, date = "Updated", data.get("lastUpdated")
+    if isinstance(date, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date[:10]):
+        fields[date_label] = date[:10]
+    upvotes = data.get("upvotes")
+    if type(upvotes) is int and 0 <= upvotes < 2**53:
+        fields["Upvotes"] = f"{upvotes:,}"
+    return {
+        "title": title,
+        "kind": kind,
+        "description": text(desc, 220),
+        "fields": fields,
+    }
+
+
 def metadata(kind, id, data):
+    if kind in {"paper", "collection"}:
+        return _site_metadata(kind, data)
     card = data.get("cardData") or {}
     fields = {}
     if kind == "model":
@@ -106,8 +153,17 @@ class Hub:
     async def close(self):
         await self.client.aclose()
 
-    async def load(self, kind: Literal["model", "dataset", "space", "bucket"], id: str):
-        if not _ID.fullmatch(id) or ".." in id:
+    async def load(
+        self,
+        kind: Literal["model", "dataset", "space", "bucket", "paper", "collection"],
+        id: str,
+    ):
+        if (
+            not _ID.fullmatch(id)
+            or ".." in id
+            or (kind == "paper" and not re.fullmatch(r"[0-9]{4}\.[0-9]{4,5}", id))
+            or (kind == "collection" and "/" not in id)
+        ):
             raise HTTPException(400, "Not a Hub resource ID.")
         key = (kind, id)
         cached = self.cache.get(key)
@@ -124,22 +180,36 @@ class Hub:
             raise HTTPException(404, "No public metadata.")
         return result
 
+    async def _fetch(self, kind, id):
+        prefix = f"https://huggingface.co/api/{kind}s/"
+        if kind in {"paper", "collection"}:
+            # These endpoints include linked resources and cannot use expand.
+            async with self.client.stream("GET", prefix + id) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 1024 * 1024:
+                        raise ValueError("Hub preview too large.")
+                    body.extend(chunk)
+                return id, json.loads(body)
+
+        params = {"expand": _EXPAND[kind]} if kind in _EXPAND else None
+        r = await self.client.get(prefix + id, params=params)
+        # Legacy names (gpt2, squad) and renamed repos return a 307.
+        alias = canonical_id(r, kind)
+        if alias:
+            r = await self.client.get(prefix + alias, params=params)
+        r.raise_for_status()
+        return alias or id, r.json()
+
     async def _refresh(self, key):
         kind, id = key
-        params = {"expand": _EXPAND[kind]} if kind in _EXPAND else None
         result = None
         try:
-            prefix = f"https://huggingface.co/api/{kind}s/"
-            r = await self.client.get(prefix + id, params=params)
-            # Legacy names (gpt2, squad) and renamed repos return a 307.
-            alias = canonical_id(r, kind)
-            if alias:
-                r = await self.client.get(prefix + alias, params=params)
-            r.raise_for_status()
-            data = r.json()
-            if not data.get("private"):
-                result = metadata(kind, alias or id, data)
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            id, data = await self._fetch(kind, id)
+            if isinstance(data, dict) and data.get("private", False) is False:
+                result = metadata(kind, id, data)
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, RecursionError):
             pass
         finally:
             self.active.pop(key, None)
