@@ -215,9 +215,10 @@ class _History:
 
 
 class Store:
-    def __init__(self, root: Path, base_url: str):
+    def __init__(self, root: Path, base_url: str, *, aliases: tuple[str, ...] = ()):
         started = perf_counter()
         self.base_url = base_url.rstrip("/")
+        self.origins = (self.base_url, *aliases)
         self._objects = root / "objects"
         self._commits = root / "commits"
         self._commits.mkdir(parents=True, exist_ok=True)

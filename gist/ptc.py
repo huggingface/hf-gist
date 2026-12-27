@@ -183,11 +183,11 @@ class ByID(Operation):
         if "://" not in self.id:
             return self.id, None
         path = self.id.split("#", 1)[0].split("?", 1)[0]
-        match = (
-            _GIST_PATH.fullmatch(path.removeprefix(store.base_url))
-            if path.startswith(store.base_url + "/")
-            else None
-        )
+        match = None
+        for origin in store.origins:
+            if path.startswith(origin + "/"):
+                match = _GIST_PATH.fullmatch(path.removeprefix(origin))
+                break
         if not match:
             raise HTTPException(
                 422,

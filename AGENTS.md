@@ -140,6 +140,11 @@ front matter. Spaces provisions OAuth and supplies `SPACE_HOST`,
 callback `https://<space-host>/login/callback`. No separate OAuth app or
 repository access scope is needed on Spaces.
 
+With a custom domain, Spaces supplies both hosts in `SPACE_HOST`, separated
+by a comma. Share links and OAuth use the standard `.hf.space` host. Readers
+can open either domain; sign-in moves to the standard host before setting
+the state cookie. MCP tools accept gist URLs on either configured host.
+
 **Agent publisher:** Use a separate minimally scoped [HF user token](https://huggingface.co/settings/tokens)
 for an allowlisted user. No Hub write scope is needed. Only send this token
 to a Space you trust: its server receives the token and checks `whoami-v2`.

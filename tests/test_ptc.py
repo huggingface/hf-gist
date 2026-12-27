@@ -69,6 +69,28 @@ def call(client, tool, *, user="alice", error=None, **args):
     return value
 
 
+def test_mcp_accepts_only_configured_space_urls(tmp_path, monkeypatch):
+    from gist.store import Store
+
+    monkeypatch.setenv("SPACE_ID", "team/gist")
+    monkeypatch.setenv("SPACE_HOST", "team-gist.hf.space, notes.example")
+    monkeypatch.setenv("SPACE_SIGNING_SECRET", "test")
+    monkeypatch.setenv("GIST_ALLOWLIST", "alice")
+    space = "https://team-gist.hf.space"
+    doc = Store(tmp_path, space).create("alice", "Title", "Notes", slug="sample")
+    with TestClient(create_app(tmp_path), base_url=space) as client:
+        for origin in (space, "https://notes.example"):
+            saved = call(client, "get", user=None, id=origin + "/@alice/sample/r/1")
+            assert saved["url"] == doc["url"]
+        call(
+            client,
+            "get",
+            user=None,
+            id="https://notes.example.org/@alice/sample",
+            error="external URL",
+        )
+
+
 async def test_sdk_handshake_and_typed_results(app):
     # The v1 SDK also validates structuredContent against each tool's outputSchema.
     async with (
