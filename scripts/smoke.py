@@ -49,7 +49,7 @@ def smoke():
         in rpc("resources/read", {"uri": skill["uri"]})["contents"][0]["text"]
         or len(skill["resources"]) >= 2
     )
-    assert len(rpc("tools/list")["tools"]) >= 7
+    assert len(rpc("tools/list")["tools"]) >= 8
     assert client.get("/api/gists").status_code == 401
     assert client.get("/api/me", headers=auth).json()["owner"] == "evalstate"
     buf = io.BytesIO()

@@ -71,6 +71,14 @@ def test_html_and_untrusted_urls():
         assert "href" not in attrs
 
 
+@pytest.mark.parametrize("invalid", [" ", "\\", "\x00", "\x1f", "\xa0", "\u2028"])
+def test_attachment_urls_reject_whitespace_controls_and_backslashes(invalid):
+    html = render(
+        "[report](report.csv)", {"report.csv": f"https://example.com/a{invalid}b"}
+    )
+    assert not any("href" in attrs for _, attrs in _Markup(html).tags)
+
+
 def test_safe_links_and_images():
     urls = {
         "plot.png": "https://gist.example/g/id/r/1/files/plot.png",
@@ -145,6 +153,30 @@ print("<evil>")
     assert "<evil>" not in html and "<script>" not in html
     assert 'class="language-python"><span' in html
     assert html.count('class="copy-code"') == 2
+
+
+def test_multiple_highlighted_fences_are_independent():
+    python = '```python\nprint("<first>")\n```\n'
+    json_fence = '```json\n{"key": "<second>"}\n```\n'
+    assert render(python + json_fence + python, {}) == (
+        render(python, {}) + render(json_fence, {}) + render(python, {})
+    )
+    assert "<first>" not in render(python, {})
+    assert "<second>" not in render(json_fence, {})
+
+
+def test_highlight_budget_counts_bytes_and_resets_for_each_document(monkeypatch):
+    # 16 KiB UTF-8 per fence, but only about 8K code points.
+    body = "é" * 8190 + "<x>\n"
+    fence = f"```python\n{body}```\n\n"
+    monkeypatch.setattr(
+        "gist.render.highlight", lambda *args: "<span>highlighted</span>"
+    )
+    html = render(fence * 7 + "```python\nlast\n```", {})
+    assert html.count("<span>highlighted</span>") == 6
+    assert "&lt;x&gt;" in html and "<x>" not in html
+    assert ">last\n</code>" in html
+    assert "<span>highlighted</span>" in render(fence, {})
 
 
 def test_metrics():
@@ -239,11 +271,138 @@ def test_hf_uri(uri, web, kind):
     assert f">hf://{uri}</a>" in html and ">named</a>" in html
 
 
+@pytest.mark.parametrize(
+    ("uri", "target", "kind", "repo"),
+    [
+        ("hf://models/gpt2", "gpt2", "model", "gpt2"),
+        ("hf://model/gpt2/", "gpt2", "model", "gpt2"),
+        (
+            "hf://models/gpt2@v1/config.json",
+            "gpt2/blob/v1/config.json",
+            "model",
+            "gpt2",
+        ),
+        ("hf://datasets/squad", "datasets/squad", "dataset", "squad"),
+        (
+            "hf://datasets/squad@main/data.csv",
+            "datasets/squad/blob/main/data.csv",
+            "dataset",
+            "squad",
+        ),
+        (
+            "hf://datasets/org/ds/viewer/default/train?row=5#preview",
+            "datasets/org/ds/viewer/default/train?row=5#preview",
+            "dataset",
+            "org/ds",
+        ),
+        (
+            "hf://datasets/org/ds@main/viewer/default/train",
+            "datasets/org/ds/blob/main/viewer/default/train",
+            "dataset",
+            "org/ds",
+        ),
+    ],
+)
+def test_legacy_and_viewer_hf_uris(uri, target, kind, repo):
+    html = render(f"See {uri}, [named]({uri}) and <{uri}>.", {})
+    assert html.count(f'href="https://huggingface.co/{target}"') == 3
+    assert html.count(f'data-hub-kind="{kind}"') == 3
+    assert html.count(f'data-hub-id="{repo}"') == 3
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        ("http://hf.co/datasets/squad?x=1", "squad"),
+        ("https://huggingface.co/gpt2/resolve/main/config.json", "gpt2"),
+        ("https://huggingface.co/org/blob/tree/main", "org/blob"),
+        ("https://huggingface.co/datasets/org/viewer", "org/viewer"),
+        ("https://huggingface.co/org-profile", None),
+        ("http://huggingface.co/-org/repo", None),
+    ],
+)
+def test_hub_http_links_keep_the_destination(url, repo):
+    html = render(f"[named]({url})", {})
+    assert f'href="{url}"' in html
+    if repo is None:
+        assert "data-hub-id" not in html
+    else:
+        assert f'data-hub-id="{repo}"' in html
+
+
+@pytest.mark.parametrize(
+    ("path", "target"),
+    [
+        ("collections/owner/reviews-123", "collections/owner/reviews-123"),
+        ("docs", "docs"),
+        ("docs/hub", "docs/hub"),
+        (
+            "docs/transformers/v4.0/en/main_classes/model.md#parameters",
+            "docs/transformers/v4.0/en/main_classes/model#parameters",
+        ),
+        ("papers/2405.02730v2", "papers/2405.02730"),
+    ],
+)
+def test_hf_site_routes_are_links_only(path, target):
+    uri = f"hf://{path}"
+    html = render(f"{uri}, [named]({uri}) and <{uri}>. ![image]({uri})", {})
+    assert html.count(f'href="https://huggingface.co/{target}"') == 3
+    assert "data-hub-" not in html
+    assert "<img" not in html
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "collections/owner",
+        "collections/owner/reviews-123/extra",
+        "collections/owner/..",
+        "papers/not-a-paper",
+        "papers/2405.02730/extra",
+        "docs/hub/%2e%2e/a",
+        "docs/hub/...md/a/..",
+        "docs/hub/...md",
+        "models/-org/repo",
+        "models/owner/-repo",
+        "models/-gpt2",
+        "spaces/demo",
+        "buckets/run",
+        "models/gpt2@",
+        "models/owner/repo@refs%2F..%2Fmain/readme.md",
+        "models/owner/repo@v1/dir%2Ffile.png",
+        "models/owner/repo@v1/dir%5Cfile.png",
+        "models/owner/repo@v1/file%00.png",
+    ],
+)
+def test_invalid_hf_site_and_repo_routes_remain_unlinked(path):
+    html = render(f"[named](hf://{path})", {})
+    assert "href=" not in html
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "models/gpt2",
+        "models/org/repo",
+        "models/org/repo@v1",
+        "models/org/repo@v1/folder/",
+        "datasets/org/repo",
+        "datasets/org/repo/viewer/default/train?row=5",
+        "spaces/org/space/",
+        "buckets/org/bucket",
+        "buckets/org/bucket/folder/",
+    ],
+)
+def test_hf_images_require_file_paths(path):
+    html = render(f"![image](hf://{path})", {})
+    assert "<img" not in html
+
+
 def test_hf_uri_context():
     html = render(
         """`hf://owner/code` [hf://owner/name](https://example.com)
 ![image](hf://datasets/owner/d/plot.png)
-hf://models/x/y/../z [bad](hf://datasets/id)
+hf://models/x/y/../z [bad](hf://spaces/id)
 ```
 hf://spaces/owner/space
 ```""",
@@ -252,6 +411,36 @@ hf://spaces/owner/space
     assert 'src="https://huggingface.co/datasets/owner/d/resolve/main/plot.png"' in html
     assert 'href="https://example.com"' in html
     assert "data-hub-" not in html
+
+
+def test_pinned_hf_file_and_image():
+    repo = "harness-hub/Qwen4-35B-A3B-fast-agent-ptc-adapted"
+    rev = "877d23e64c50c44fb90497df4b4d499006dd0409"
+    uri = f"hf://models/{repo}@{rev}/accuracy.png"
+    raw = f"https://huggingface.co/{repo}/resolve/{rev}/accuracy.png"
+    html = render(f"{uri}\n\n![accuracy]({uri}) [raw]({raw})", {})
+    assert f'href="https://huggingface.co/{repo}/blob/{rev}/accuracy.png"' in html
+    assert f'src="{raw}" alt="accuracy"' in html
+    assert f'href="{raw}"' in html
+
+
+def test_bare_hf_after_prose_keeps_punctuation_and_path_encoding():
+    uri = "Hf://datasets/owner/benchmark@refs%2Fpr%2F42/scores/fold%20A%281%29.csv"
+    html = render(
+        f"High-throughput history ({uri}), not pre{uri}; then **{uri}**."
+        "\n\nSee www.example.com and https://example.org.",
+        {},
+    )
+    dest = (
+        "https://huggingface.co/datasets/owner/benchmark/blob/refs%2Fpr%2F42/"
+        "scores/fold%20A%281%29.csv"
+    )
+    assert html.count(f'href="{dest}"') == 2
+    assert "High-throughput history (" in html
+    assert f"</button>), not pre{uri}; then <strong>" in html
+    assert "</button></strong>." in html
+    assert 'href="http://www.example.com"' in html
+    assert 'href="https://example.org"' in html
 
 
 def test_yaml_front_matter_is_omitted():

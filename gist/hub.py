@@ -1,5 +1,6 @@
 """Unauthenticated public Hub metadata. Never fetch an author-supplied URL."""
 
+import asyncio
 import re
 import time
 from typing import Literal
@@ -78,9 +79,32 @@ def metadata(kind, id, data):
     }
 
 
+def canonical_id(response, kind):
+    """Return a same-kind Hub redirect target, not an arbitrary Location URL."""
+    if not response.is_redirect or response.next_request is None:
+        return None
+    target = response.next_request.url
+    prefix = f"/api/{kind}s/"
+    if (
+        target.scheme == "https"
+        and target.host == "huggingface.co"
+        and target.port is None
+        and target.path.startswith(prefix)
+    ):
+        id = target.path[len(prefix) :]
+        if _ID.fullmatch(id) and ".." not in id:
+            return id
+    return None
+
+
 class Hub:
     def __init__(self):
         self.cache = {}
+        self.active = {}
+        self.client = httpx.AsyncClient(timeout=5, follow_redirects=False)
+
+    async def close(self):
+        await self.client.aclose()
 
     async def load(self, kind: Literal["model", "dataset", "space", "bucket"], id: str):
         if not _ID.fullmatch(id) or ".." in id:
@@ -88,21 +112,38 @@ class Hub:
         key = (kind, id)
         cached = self.cache.get(key)
         if cached and cached[0] > time.monotonic():
-            return cached[1]
+            result = cached[1]
+        else:
+            # Share one request across hovering readers and bound cold fan-out.
+            if key not in self.active:
+                if len(self.active) >= 8:
+                    raise HTTPException(429, "Preview service busy.")
+                self.active[key] = asyncio.create_task(self._refresh(key))
+            result = await asyncio.shield(self.active[key])
+        if result is None:
+            raise HTTPException(404, "No public metadata.")
+        return result
+
+    async def _refresh(self, key):
+        kind, id = key
+        params = {"expand": _EXPAND[kind]} if kind in _EXPAND else None
+        result = None
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-                r = await client.get(
-                    f"https://huggingface.co/api/{kind}s/{id}",
-                    params={"expand": _EXPAND[kind]} if kind in _EXPAND else None,
-                )
-                r.raise_for_status()
-                data = r.json()
-                if data.get("private"):
-                    raise HTTPException(404, "No public metadata.")
-                result = metadata(kind, id, data)
+            prefix = f"https://huggingface.co/api/{kind}s/"
+            r = await self.client.get(prefix + id, params=params)
+            # Legacy names (gpt2, squad) and renamed repos return a 307.
+            alias = canonical_id(r, kind)
+            if alias:
+                r = await self.client.get(prefix + alias, params=params)
+            r.raise_for_status()
+            data = r.json()
+            if not data.get("private"):
+                result = metadata(kind, alias or id, data)
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-            raise HTTPException(404, "No public metadata.") from None
+            pass
+        finally:
+            self.active.pop(key, None)
         if len(self.cache) >= 512:
             self.cache.pop(next(iter(self.cache)))
-        self.cache[key] = (time.monotonic() + 600, result)
+        self.cache[key] = (time.monotonic() + (600 if result else 45), result)
         return result

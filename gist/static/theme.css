@@ -1,0 +1,13 @@
+:root[data-theme="light"] {color-scheme: light}
+:root[data-theme="dark"] {color-scheme: dark}
+.theme {position: relative}
+.theme select {position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer}
+.theme:focus-within {outline: 3px solid var(--accent); outline-offset: 2px}
+.theme .light, .theme .dark, :is([data-theme="light"],[data-theme="dark"]) .theme .system {display: none}
+[data-theme="light"] .theme .light, [data-theme="dark"] .theme .dark {display: inline}
+@media (max-width: 380px) {
+  .mast .theme.btn, .mast [data-modal="agents"].btn {padding-inline: 8px}
+  .mast .account summary span {max-width: 16vw}
+  .mast .brand {gap: 4px}
+  .mast .brand img {width: 30px; height: 30px}
+}

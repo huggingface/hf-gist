@@ -48,14 +48,15 @@ class Auth:
         async def login(request: Request, target: str = "/"):
             if not client_id:
                 raise HTTPException(503, "HF sign-in is not configured on this host.")
-            request.session.clear()
+            # Starting or failing sign-in must not log out an existing session.
+            request.session.pop("target", None)
             if re.fullmatch(r"/new|/g/[a-f0-9]{32}/edit", target):
                 request.session["target"] = target
             try:
                 return await self.hf.authorize_redirect(
                     request, base_url + "/login/callback"
                 )
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 raise HTTPException(
                     503, "HF sign-in is unavailable. Please try again."
                 ) from None
@@ -66,7 +67,7 @@ class Auth:
             try:
                 token = await self.hf.authorize_access_token(request)
                 profile = await self.hf.userinfo(token=token)
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 raise HTTPException(
                     503, "HF sign-in is unavailable. Please try again."
                 ) from None
@@ -74,9 +75,8 @@ class Auth:
                 raise HTTPException(
                     401, "Sign-in expired or cancelled. Please try again."
                 ) from None
-            finally:
-                request.session.clear()
             owner = self.check(profile.get("preferred_username"))
+            request.session.clear()
             request.session.update(owner=owner, expires=time.time() + 8 * 3600)
             return RedirectResponse(target, status_code=303)
 
@@ -91,14 +91,14 @@ class Auth:
             return {"owner": await self.optional(request)}
 
     def check(self, owner):
-        if owner not in self.allowed:
+        if not isinstance(owner, str) or owner not in self.allowed:
             raise HTTPException(
                 403, "This HF account isn't on the publishing allowlist."
             )
         return owner
 
     async def bearer(self, authorization: str | None):
-        if not authorization:
+        if authorization is None:
             return None
         scheme, _, token = authorization.partition(" ")
         if (
@@ -127,7 +127,12 @@ class Auth:
             raise HTTPException(429, "Hub rate limit reached. Retry shortly.")
         if r.status_code != 200:
             raise HTTPException(503, "Hub identity service not available.")
-        user = r.json()
+        try:
+            user = r.json()
+        except ValueError:
+            raise HTTPException(503, "Hub identity service not available.") from None
+        if not isinstance(user, dict):
+            raise HTTPException(503, "Hub identity service not available.")
         owner = self.check(user.get("name") if user.get("type") == "user" else None)
         if len(self.verified) >= 128:
             self.verified.pop(next(iter(self.verified)))
@@ -142,8 +147,9 @@ class Auth:
             raise HTTPException(403, "Missing X-HF-Gist header.")
 
     async def optional(self, request: Request):
-        if request.headers.get("authorization"):
-            return await self.bearer(request.headers["authorization"])
+        authorization = request.headers.get("authorization")
+        if authorization is not None:
+            return await self.bearer(authorization)
         return self.session_owner(request)
 
     def session_owner(self, request):
@@ -153,7 +159,7 @@ class Auth:
         return None
 
     async def required(self, request: Request) -> str:
-        if request.method != "GET" and not request.headers.get("authorization"):
+        if request.method != "GET" and "authorization" not in request.headers:
             self.check_origin(request)
         owner = await self.optional(request)
         if not owner:

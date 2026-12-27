@@ -32,6 +32,7 @@ def read(path, limit):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title")
+    parser.add_argument("--slug", help="Optional public, permanent permalink name")
     parser.add_argument("--markdown", type=Path, help="Path to a UTF-8 Markdown file")
     parser.add_argument(
         "--attach", action="append", type=Path, default=[], help="Repeat for each file"
@@ -48,7 +49,7 @@ def arguments(argv=None):
     if args.id is not None:
         if not args.id or not args.if_revision or args.if_revision < 1:
             parser.error("Updates require --id and a positive --if-revision")
-        if not (args.title or args.markdown or args.attach or args.remove):
+        if not (args.title or args.slug or args.markdown or args.attach or args.remove):
             parser.error("Supply at least one change")
         params.update(id=args.id, if_revision=args.if_revision, remove=args.remove)
     elif (
@@ -62,6 +63,8 @@ def arguments(argv=None):
         )
     if args.title is not None:
         params["title"] = args.title
+    if args.slug is not None:
+        params["slug"] = args.slug
     if args.markdown:
         params["markdown"] = read(args.markdown, MIB // 2).decode()
     if len(args.attach) > 20:

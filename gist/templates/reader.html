@@ -1,22 +1,23 @@
 {% extends "base.html" %}
 {% set path = '/g/' ~ doc.id %}
-{% set revision_path = path ~ '/r/' ~ doc.revision %}
-{% set permalink = base_url ~ (revision_path if historical else path) %}
+{% set card_url = base_url ~ path ~ '/r/' ~ doc.revision ~ '/card.png' %}
+{% set revision_path = doc.url ~ '/r/' ~ doc.revision %}
+{% set permalink = revision_path if historical else doc.url %}
 {% block title %}{{ doc.title }} · {{ doc.owner }} · hf-gist{% endblock %}
 {% block metadata %}
   <meta name="robots" content="noindex">
-  <link rel="canonical" href="{{ base_url ~ path }}">
+  <link rel="canonical" href="{{ doc.url }}">
   <meta property="og:url" content="{{ permalink }}">
   <meta property="og:title" content="{{ doc.title }}">
   <meta property="og:description" content="A gist by {{ doc.owner }} on hf-gist">
   <meta property="og:type" content="article">
-  <meta property="og:image" content="{{ base_url ~ revision_path }}/card.png">
+  <meta property="og:image" content="{{ card_url }}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="{{ doc.title }} by {{ doc.owner }}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ doc.title }}">
-  <meta name="twitter:image" content="{{ base_url ~ revision_path }}/card.png">
+  <meta name="twitter:image" content="{{ card_url }}">
 {% endblock %}
 {% block content %}
 <main class="wrap reader">
@@ -25,12 +26,12 @@
     {{ icon('revision') }}Viewing revision {{ doc.revision }}
     <nav aria-label="Revisions">
       {% if doc.revision > 1 %}
-      <a href="{{ path }}/r/{{ doc.revision - 1 }}" rel="prev">Previous</a>
+      <a href="{{ doc.url }}/r/{{ doc.revision - 1 }}" rel="prev">Previous</a>
       {% endif %}
       {% if latest_revision and doc.revision < latest_revision %}
-      <a href="{{ path }}/r/{{ doc.revision + 1 }}" rel="next">Next</a>
+      <a href="{{ doc.url }}/r/{{ doc.revision + 1 }}" rel="next">Next</a>
       {% endif %}
-      <a class="inline" href="{{ path }}">Go to latest {{ icon('arrow', 15) }}</a>
+      <a class="inline" href="{{ doc.url }}">Go to latest {{ icon('arrow', 15) }}</a>
     </nav>
   </aside>
   {% endif %}
@@ -58,7 +59,7 @@
       <h2>Attachments</h2>
       {% for file in doc.attachments %}
       <div class="file">
-        <a class="inline" href="{{ file.url }}" download="{{ file.name }}">{{ icon('attach', 16) }}{{ file.name }}</a>
+        <a class="inline" href="{{ file.url }}" download="{{ file.name }}">{{ icon('attach', 16) }}<span class="filename">{{ file.name }}</span></a>
         <span>{{ file.size|filesizeformat }}</span>
       </div>
       {% endfor %}

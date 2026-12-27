@@ -307,3 +307,33 @@
 
 .prose .disclosure {margin: 1.3em 0; border-block: 1px solid var(--line)}
 .prose .disclosure > summary {padding: .8rem 0; cursor: pointer; font-weight: 620; color: var(--accent)}
+
+.hub-card button.sample-rows {
+  float: none; margin: .8rem 0 0; padding: .4rem .8rem; font-size: .88rem;
+}
+#rows {width: min(920px, 94vw); max-height: 90dvh; overflow-wrap: anywhere}
+.row-source, .row-status {font-size: .87rem; color: var(--muted); margin-top: .5rem}
+.row-grid {max-height: 48dvh; margin: 1rem 0; overflow: auto; border-radius: .5rem}
+.row-grid table {border-spacing: 0; width: 100%; font-size: .86rem; line-height: 1.5}
+.row-grid thead th {position: sticky; top: 0; background: var(--surface)}
+.row-grid td, .row-grid th {
+  padding: .6rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line);
+  min-width: 7rem; max-width: 23rem; white-space: pre-wrap
+}
+.row-actions {display: flex; gap: .5rem; flex-wrap: wrap; align-items: center}
+.row-actions a {font-size: .88rem; margin-right: auto}
+
+.row-grid th:first-child {min-width: 0; color: var(--muted)}
+.row-grid thead th {white-space: nowrap}
+@media (max-width: 640px) {
+  .row-grid :is(table, tbody, tr, td, th) {display: block; width: 100%; max-width: none}
+  .row-grid thead {display: none}
+  .row-grid th[scope="row"] {background: var(--surface); position: sticky; top: 0}
+  .row-grid td::before {
+    content: attr(data-name);
+    display: block;
+    font: 600 .75rem/1.6 var(--mono);
+    color: var(--muted);
+  }
+  .row-actions .btn {padding-inline: .65rem}
+}

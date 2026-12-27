@@ -137,39 +137,74 @@ const gist = (() => {
   const viewer = $("#viewer");
   const scroll = $("#viewer-scroll");
   const image = scroll.querySelector("img");
+  const caption = $("#viewer-caption");
+  const close = viewer.querySelector("[data-close]");
+  const zoomOut = viewer.querySelector('[data-scale="-1"]');
+  const fitImage = viewer.querySelector('[data-scale="0"]');
+  const zoomIn = viewer.querySelector('[data-scale="1"]');
+  const original = document.createElement("a");
+  original.id = "viewer-original";
+  original.textContent = "Open original";
+  original.target = "_blank";
+  original.rel = "noopener noreferrer";
+  close.before(original);
   let step = 0;
+
   function zoom(next) {
-    const x = (scroll.scrollLeft + scroll.clientWidth / 2) / scroll.scrollWidth;
-    const y = (scroll.scrollTop + scroll.clientHeight / 2) / scroll.scrollHeight;
+    const { clientWidth, clientHeight } = scroll;
+    if (!image.naturalWidth || !image.naturalHeight || !clientWidth || !clientHeight) return;
+    const x = (scroll.scrollLeft + clientWidth / 2) / scroll.scrollWidth;
+    const y = (scroll.scrollTop + clientHeight / 2) / scroll.scrollHeight;
     step = Math.max(0, Math.min(5, next));
-    const fit = Math.min(scroll.clientWidth / image.naturalWidth, scroll.clientHeight / image.naturalHeight);
-    image.width = Math.floor(image.naturalWidth * fit * 1.55 ** step);
+    const fit = Math.min(1, clientWidth / image.naturalWidth, clientHeight / image.naturalHeight);
+    image.width = Math.max(1, Math.floor(image.naturalWidth * fit * 1.55 ** step));
     scroll.scrollLeft = scroll.scrollWidth * x - scroll.clientWidth / 2;
     scroll.scrollTop = scroll.scrollHeight * y - scroll.clientHeight / 2;
-    viewer.querySelector('[data-scale="-1"]').disabled = step === 0;
-    viewer.querySelector('[data-scale="1"]').disabled = step === 5;
+    zoomOut.disabled = step === 0;
+    zoomIn.disabled = step === 5;
+    fitImage.disabled = false;
+    image.classList.toggle("zoomed", step !== 0);
   }
-  for (const button of all("[data-scale]")) {
-    const delta = Number(button.dataset.scale);
-    button.onclick = () => zoom(delta ? step + delta : 0);
-  }
-  image.onload = () => zoom(0);
+  zoomOut.onclick = () => zoom(step - 1);
+  fitImage.onclick = () => zoom(0);
+  zoomIn.onclick = () => zoom(step + 1);
+  image.onload = () => {
+    if (!viewer.open) return;
+    image.hidden = false;
+    step = 0;
+    zoom(0);
+  };
+  image.onerror = () => {
+    if (viewer.open) caption.textContent = "Could not load this image.";
+  };
   image.onclick = () => zoom(step ? 0 : 2);
   scroll.onclick = event => { if (event.target === scroll) viewer.close(); };
-  viewer.onclose = () => image.removeAttribute("src");
-  window.addEventListener("resize", () => { if (viewer.open && image.naturalWidth) zoom(0); });
+  viewer.onclose = () => {
+    if (viewer.open) return;
+    image.removeAttribute("src");
+    original.removeAttribute("href");
+  };
+  window.addEventListener("resize", () => { if (viewer.open) zoom(step); });
 
   function prepareImages(root) {
     for (const source of root.querySelectorAll(".prose img")) {
-      if (source.closest("a,button")) continue;
+      if (source.closest("a[href],button")) continue;
       source.tabIndex = 0;
       source.setAttribute("role", "button");
       source.setAttribute("aria-label", `Enlarge image: ${source.alt || "attachment"}`);
       source.onclick = () => {
+        if (viewer.open) return;
+        const url = source.currentSrc || source.src;
         image.alt = source.alt;
-        $("#viewer-caption").textContent = source.alt;
+        image.referrerPolicy = source.referrerPolicy || "no-referrer";
+        caption.textContent = source.alt;
+        zoomOut.disabled = fitImage.disabled = zoomIn.disabled = true;
+        image.hidden = true;
+        image.removeAttribute("width");
+        original.href = url;
         viewer.showModal();
-        image.src = source.currentSrc || source.src;
+        close.focus();
+        image.src = url;
       };
       source.onkeydown = event => {
         if (event.key === "Enter" || event.key === " ") {

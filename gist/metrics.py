@@ -15,12 +15,33 @@ BOT = re.compile(
 )
 
 
+def _valid_snapshot(saved, slot):
+    if not isinstance(saved, dict):
+        return False
+    sequence, data = saved.get("sequence"), saved.get("data")
+    return (
+        type(sequence) is int
+        and sequence > 0
+        and sequence % 2 == slot
+        and isinstance(data, dict)
+        and all(
+            isinstance(row, dict)
+            and isinstance(row.get("day"), str)
+            and type(row.get("views")) is int
+            and type(row.get("today")) is int
+            and 0 <= row["today"] <= row["views"]
+            for row in data.values()
+        )
+    )
+
+
 class Views:
     def __init__(self, root: Path, store):
         self.store = store
         self.path = root / "metrics"
         self.path.mkdir(exist_ok=True)
         self.lock = Lock()
+        self._flush_lock = Lock()
         self.dirty = False
         self.sequence = 0
         self.data = {}
@@ -28,14 +49,33 @@ class Views:
         for slot in range(2):
             try:
                 saved = json.loads((self.path / f"{slot}.json").read_text())
-            except (FileNotFoundError, ValueError):
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                logging.getLogger(__name__).warning(
+                    "Unable to read page-view snapshot %d", slot
+                )
+                continue
+            if not _valid_snapshot(saved, slot):
+                logging.getLogger(__name__).warning(
+                    "Invalid page-view snapshot %d", slot
+                )
                 continue
             if saved["sequence"] > self.sequence:
                 self.sequence = saved["sequence"]
                 self.data = saved["data"]
 
     def flush(self):
+        # Keep slot selection and writes serialized without delaying visits during I/O.
+        with self._flush_lock:
+            self._flush()
+
+    def _flush(self):
         with self.lock:
+            for id in list(self.data):
+                if not self.store.is_active(id):
+                    del self.data[id]
+                    self.dirty = True
             if not self.dirty:
                 return
             sequence = self.sequence + 1
@@ -56,8 +96,11 @@ class Views:
             viewer == doc["owner"]
             or not ua
             or BOT.search(ua)
-            or "prefetch"
-            in (headers.get("purpose", "") + headers.get("sec-purpose", ""))
+            or any(
+                token in headers.get(header, "").lower()
+                for header in ("purpose", "sec-purpose")
+                for token in ("prefetch", "prerender")
+            )
         ):
             return
         day = datetime.now(UTC).date().isoformat()

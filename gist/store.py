@@ -4,12 +4,12 @@ Each publication writes new blobs and a revision JSON, then creates a marker
 whose *name* commits that revision. Startup indexes only marker names, so
 interrupted writes without a marker are invisible. Deletion markers permanently
 take precedence over all revisions and trigger cleanup on every startup.
+Slug claims are part of publication markers and survive deletion.
 No overwrites, atomic renames, filesystem locks, or directory mtimes required.
 """
 
 import base64
 import hashlib
-import io
 import json
 import logging
 import re
@@ -22,7 +22,8 @@ from pathlib import Path
 from threading import Lock
 
 from fastapi import HTTPException
-from PIL import Image
+
+from .images import validate_image
 
 _log = logging.getLogger(__name__)
 _FILE_LIMIT = 8 * 1024 * 1024
@@ -39,14 +40,31 @@ _TYPES = {
     "txt": "text/plain",
     "md": "text/markdown",
 }
+_BLOB_KEY = re.compile(r"[a-f0-9]{32}")
 _DELETED = re.compile(r"([a-f0-9]{32})\.deleted")
-_MARKER = re.compile(r"([a-f0-9]{64})\.([a-f0-9]{32})\.([1-9][0-9]*)\.([a-f0-9]{32})")
+_SLUG = re.compile(r"(?=[a-z0-9-]{1,64}\Z)[a-z0-9]+(?:-[a-z0-9]+)*")
+_MARKER = re.compile(
+    rf"([a-f0-9]{{64}})\.([a-f0-9]{{32}})\.([1-9][0-9]*)\.([a-f0-9]{{32}})"
+    rf"(?:\.({_SLUG.pattern}))?"
+)
 
 
 def _owner_key(owner: str) -> str:
     if not isinstance(owner, str) or not owner.strip():
         raise HTTPException(401, "Sign in required.")
     return hashlib.sha256(owner.encode()).hexdigest()
+
+
+def _valid_slug(slug):
+    return isinstance(slug, str) and _SLUG.fullmatch(slug) is not None
+
+
+def _validate_slug(slug):
+    if slug is not None and not _valid_slug(slug):
+        raise HTTPException(
+            422,
+            "Slug must be 1–64 lowercase letters or digits, with single hyphens between words.",
+        )
 
 
 def _validate_text(title, markdown):
@@ -85,19 +103,7 @@ def _decode(name, mime, data):
     if len(raw) > _FILE_LIMIT:
         raise HTTPException(413, f"{name} exceeds 8 MiB.")
     if mime.startswith("image/"):
-        try:
-            with Image.open(
-                io.BytesIO(raw), formats=[mime.removeprefix("image/").upper()]
-            ) as image:
-                image.verify()
-        except (
-            OSError,
-            SyntaxError,
-            ValueError,
-            EOFError,
-            Image.DecompressionBombError,
-        ):
-            raise HTTPException(422, f"Invalid {mime} file: {name}.")
+        validate_image(raw, mime, name)
     else:
         try:
             raw.decode()
@@ -143,6 +149,34 @@ def _prepare(previous, attachments, remove):
     return list(files.values()), blobs
 
 
+def _validate_manifest(doc, id, revision, owner_key, slug):
+    """Keep disk metadata bound to its commit, including safe attachment paths."""
+    if (
+        not isinstance(doc, dict)
+        or doc.get("id") != id
+        or type(doc.get("revision")) is not int
+        or doc["revision"] != revision
+        or _owner_key(doc.get("owner")) != owner_key
+        or doc.get("slug") != slug
+        or not all(
+            isinstance(doc.get(key), str)
+            for key in ("title", "markdown", "createdAt", "updatedAt")
+        )
+        or not isinstance(doc.get("attachments"), list)
+    ):
+        raise ValueError("Invalid revision manifest")
+    for file in doc["attachments"]:
+        if (
+            not isinstance(file, dict)
+            or not isinstance(file.get("key"), str)
+            or not _BLOB_KEY.fullmatch(file["key"])
+            or type(file.get("size")) is not int
+            or not 0 <= file["size"] <= _FILE_LIMIT
+            or _mime(file.get("name")) != file.get("mime")
+        ):
+            raise ValueError("Invalid attachment metadata")
+
+
 class _Cache[T]:
     """Small per-store LRU, primed on write; never hold its lock during I/O."""
 
@@ -164,11 +198,16 @@ class _Cache[T]:
             if len(self.items) > self.limit:
                 self.items.popitem(last=False)
 
+    def remove_folder(self, folder: Path):
+        with self.lock:
+            for path in [path for path in self.items if path.parent == folder]:
+                del self.items[path]
+
 
 @dataclass
 class _History:
     owner_key: str
-    versions: dict[int, str] = field(default_factory=dict)
+    versions: dict[int, tuple[str, str | None]] = field(default_factory=dict)
     latest: int = 0
     summary: dict | None = None
     lock: Lock = field(default_factory=Lock)
@@ -181,6 +220,8 @@ class Store:
         self._commits = root / "commits"
         self._commits.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, _History] = {}
+        # Includes deleted and uncertain publications. None denotes a conflict.
+        self._slugs: dict[tuple[str, str], str | None] = {}
         self._index_lock = Lock()
         self._docs = _Cache[dict](64)
         self._blobs = _Cache[bytes](8)
@@ -191,7 +232,12 @@ class Store:
             if match := _DELETED.fullmatch(name):
                 self._cleanup(match[1])
             elif match := _MARKER.fullmatch(name):
-                owner_key, id, number, key = match.groups()
+                owner_key, id, number, key, slug = match.groups()
+                if slug is not None:
+                    claim = owner_key, slug
+                    if self._slugs.setdefault(claim, id) not in (id, None):
+                        _log.error("Conflicting slug commit markers for gist %s", id)
+                        self._slugs[claim] = None
                 if f"{id}.deleted" in markers or id in conflicts:
                     continue
                 history = self._index.setdefault(id, _History(owner_key))
@@ -201,7 +247,7 @@ class Store:
                     conflicts.add(id)
                     del self._index[id]
                     continue
-                history.versions[revision] = key
+                history.versions[revision] = key, slug
                 history.latest = max(history.latest, revision)
 
     def _cleanup(self, id):
@@ -220,6 +266,9 @@ class Store:
         # Invalidate references already waiting for the per-gist lock.
         history.latest = 0
         history.versions.clear()
+        folder = self._objects / id
+        self._docs.remove_folder(folder)
+        self._blobs.remove_folder(folder)
 
     def _commit(self, id, history, marker):
         try:
@@ -231,39 +280,70 @@ class Store:
             _log.exception("Uncertain commit; hiding gist %s until restart", id)
             raise
 
+    def is_active(self, id):
+        with self._index_lock:
+            return id in self._index
+
     def _lookup(self, id):
         with self._index_lock:
             if not isinstance(id, str) or id not in self._index:
                 raise HTTPException(404, "Gist not found.")
             return self._index[id]
 
+    def resolve(self, owner, slug) -> str:
+        if _valid_slug(slug):
+            try:
+                owner_key = _owner_key(owner)
+            except (HTTPException, UnicodeError):
+                raise HTTPException(404, "Gist not found.") from None
+            with self._index_lock:
+                id = self._slugs.get((owner_key, slug))
+                history = self._index.get(id) if id is not None else None
+            if id is not None and history is not None:
+                with history.lock:
+                    # A pending claim on an existing gist is not yet public.
+                    if history.latest and history.versions[history.latest][1] == slug:
+                        return id
+        raise HTTPException(404, "Gist not found.")
+
     def _read(self, id, history, revision=None):
         if revision is None:
             revision = history.latest
         if type(revision) is not int or revision not in history.versions:
             raise HTTPException(404, "Gist or revision not found.")
-        path = self._objects / id / (history.versions[revision] + ".json")
+        key, slug = history.versions[revision]
+        path = self._objects / id / (key + ".json")
         doc = self._docs.get(path)
         if doc is None:
-            doc = json.loads(path.read_bytes())
+            try:
+                doc = json.loads(path.read_bytes())
+                _validate_manifest(doc, id, revision, history.owner_key, slug)
+            except (OSError, ValueError, HTTPException):
+                _log.error(
+                    "Unable to read manifest for gist %s revision %d", id, revision
+                )
+                raise HTTPException(
+                    503, "Gist data is temporarily unavailable."
+                ) from None
             self._docs.put(path, doc)
         return doc
 
-    def _public(self, doc):
-        url = f"{self.base_url}/g/{doc['id']}"
+    def _public(self, doc, slug):
+        id_url = f"{self.base_url}/g/{doc['id']}"
         files = [
             {
                 "name": f["name"],
                 "mime": f["mime"],
                 "size": f["size"],
-                "url": f"{url}/r/{doc['revision']}/files/{f['name']}",
+                "url": f"{id_url}/r/{doc['revision']}/files/{f['name']}",
             }
             for f in doc["attachments"]
         ]
         return {
             **doc,
             "uri": f"hf-gist://{doc['id']}",
-            "url": url,
+            "slug": slug,
+            "url": f"{self.base_url}/@{doc['owner']}/{slug}" if slug else id_url,
             "attachments": files,
         }
 
@@ -271,31 +351,56 @@ class Store:
         _validate_text(doc["title"], doc["markdown"])
         doc["attachments"], blobs = _prepare(doc["attachments"], attachments, remove)
         id, revision = doc["id"], doc["revision"]
-        folder = self._objects / id
-        folder.mkdir(parents=True, exist_ok=True)
-        for key, raw in blobs.items():
-            (folder / key).write_bytes(raw)
-            self._blobs.put(folder / key, raw)
-
+        slug = doc.get("slug")
         key = secrets.token_hex(16)
-        path = folder / (key + ".json")
-        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         marker = f"{history.owner_key}.{id}.{revision}.{key}"
-        self._commit(id, history, marker)
+        if slug is not None:
+            marker += f".{slug}"
+        if len(marker) > 255:
+            raise HTTPException(503, "Gist revision limit reached.")
 
-        history.versions[revision] = key
+        claim = None
+        if slug is not None:
+            alias = history.owner_key, slug
+            with self._index_lock:
+                if alias not in self._slugs:
+                    self._slugs[alias] = id
+                    claim = alias
+                elif self._slugs[alias] != id:
+                    raise HTTPException(409, "This slug is already in use.")
+
+        folder = self._objects / id
+        path = folder / (key + ".json")
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for blob_key, raw in blobs.items():
+                (folder / blob_key).write_bytes(raw)
+                self._blobs.put(folder / blob_key, raw)
+            path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            # No marker write was attempted, so a new claim can be released.
+            if claim is not None:
+                with self._index_lock:
+                    del self._slugs[claim]
+            raise
+
+        # If publication is uncertain, _commit hides the gist but keeps its claim.
+        self._commit(id, history, marker)
+        history.versions[revision] = key, slug
         history.latest = revision
         self._docs.put(path, doc)
         history.summary = {k: v for k, v in doc.items() if k != "markdown"}
-        return self._public(doc)
+        return self._public(doc, slug)
 
-    def create(self, owner, title, markdown, attachments=()):
+    def create(self, owner, title, markdown, attachments=(), *, slug=None):
         history = _History(_owner_key(owner))
+        _validate_slug(slug)
         id = secrets.token_hex(16)
         now = datetime.now(UTC).isoformat()
         doc = {
             "id": id,
             "owner": owner,
+            "slug": slug,
             "title": title,
             "markdown": markdown,
             "revision": 1,
@@ -327,11 +432,18 @@ class Store:
         markdown=None,
         attachments=(),
         remove=(),
+        *,
+        slug=None,
     ):
         history = self._lookup(id)
         with history.lock:
             self._authorize(owner, history, if_revision)
             doc = self._read(id, history).copy()
+            if slug is not None:
+                _validate_slug(slug)
+                if doc.get("slug") not in (None, slug):
+                    raise HTTPException(409, "A gist's slug cannot be changed.")
+                doc["slug"] = slug
             if title is not None:
                 doc["title"] = title
             if markdown is not None:
@@ -351,7 +463,9 @@ class Store:
     def get(self, id, revision=None):
         history = self._lookup(id)
         with history.lock:
-            return self._public(self._read(id, history, revision))
+            doc = self._read(id, history, revision)
+            # A slug is a link to the gist, not part of the revision's content.
+            return self._public(doc, history.versions[history.latest][1])
 
     def list(self, owner):
         owner_key = _owner_key(owner)
@@ -365,9 +479,16 @@ class Store:
                 if not history.latest:
                     continue
                 if history.summary is None:
-                    doc = self._read(id, history)
+                    try:
+                        doc = self._read(id, history)
+                    except HTTPException as exc:
+                        if exc.status_code != 503:
+                            raise
+                        continue  # A damaged gist must not hide the rest of the library.
                     history.summary = {k: v for k, v in doc.items() if k != "markdown"}
-                results.append(self._public(history.summary))
+                results.append(
+                    self._public(history.summary, history.versions[history.latest][1])
+                )
         return sorted(results, key=lambda d: d["updatedAt"], reverse=True)
 
     def file(self, id, revision, name):
@@ -379,7 +500,15 @@ class Store:
                     path = self._objects / id / f["key"]
                     raw = self._blobs.get(path)
                     if raw is None:
-                        raw = path.read_bytes()
+                        try:
+                            raw = path.read_bytes()
+                            if len(raw) != f["size"]:
+                                raise ValueError("Unexpected attachment size")
+                        except (OSError, ValueError):
+                            _log.error("Unable to read attachment for gist %s", id)
+                            raise HTTPException(
+                                503, "Attachment is temporarily unavailable."
+                            ) from None
                         self._blobs.put(path, raw)
                     return raw, f["mime"]
             raise HTTPException(404, "Attachment not found.")

@@ -85,10 +85,15 @@ async def test_sdk_handshake_and_typed_results(app):
         hello = await session.initialize()
         assert hello.serverInfo.name == "hf-gist"
         tools = {t.name: t for t in (await session.list_tools()).tools}
-        assert len(tools) == 7
+        assert set(tools) == set(ptc.OPERATIONS)
+        assert len(tools) == 8
         assert all(t.outputSchema for t in tools.values())
         assert tools["hf_gist_delete"].annotations.destructiveHint
+        assert not tools["hf_gist_update"].annotations.destructiveHint
         assert tools["hf_gist_get"].annotations.readOnlyHint
+        assert tools["hf_gist_stats"].title == "Page view analytics"
+        title = tools["hf_gist_create"].inputSchema["properties"]["title"]
+        assert "title" not in title and title["maxLength"] == 160
         skill = (await session.list_resources()).resources[0]
         assert (
             "hf_gist_create"
@@ -101,6 +106,12 @@ async def test_sdk_handshake_and_typed_results(app):
             "hf_gist_get", {"id": saved.structuredContent["uri"]}
         )
         assert got.structuredContent["markdown"] == "Hello"
+        meta = await session.call_tool(
+            "hf_gist_get",
+            {"id": saved.structuredContent["url"], "include_markdown": False},
+        )
+        assert not meta.isError and meta.structuredContent == saved.structuredContent
+        assert "Hello" not in meta.content[0].text
 
 
 def test_modern_discovery_skill_integrity_and_resource_fallback(client):
@@ -109,6 +120,7 @@ def test_modern_discovery_skill_integrity_and_resource_fallback(client):
 
     discovery = modern("server/discover")
     assert "2026-07-28" in discovery["supportedVersions"]
+    assert "read_mcp_skill" in discovery["instructions"]
     assert (
         discovery["capabilities"]["extensions"]["io.modelcontextprotocol/skills"] == {}
     )
@@ -195,9 +207,32 @@ def test_image_media_or_composable_upload(client):
     ]
     copied = call(client, "file", user=None, as_base64=True, **args)
     assert copied == upload
+    assert media["structuredContent"] == {"name": upload["name"]}
     assert call(client, "create", title="Copy", markdown="", attachments=[copied])[
         "attachments"
     ][0]["size"] == len(buf.getvalue())
+    assert (
+        call(
+            client,
+            "file",
+            user=None,
+            id=post["url"],
+            name=upload["name"],
+            as_base64=True,
+        )
+        == upload
+    )
+    assert (
+        call(
+            client,
+            "file",
+            user=None,
+            id=post["url"] + "/r/1",
+            name=upload["name"],
+            as_base64=True,
+        )
+        == upload
+    )
 
 
 def test_reject_unknown_inputs_and_missing_auth(client):
@@ -217,7 +252,7 @@ def test_reject_unknown_inputs_and_missing_auth(client):
         title="Hey",
         markdown="",
         attachments=[{"name": "n.txt", "path": "/tmp/x"}],
-        error="Invalid arguments",
+        error="local paths are not accepted",
     )
     call(client, "delete", id="whatever", if_revision=True, error="Invalid arguments")
     assert rpc(client, "tools/call", {"name": "unknown"})["error"]["code"] == -32602
@@ -225,6 +260,113 @@ def test_reject_unknown_inputs_and_missing_auth(client):
     assert (
         rpc(client, "ping", headers={"Mcp-Method": "tools/call"})["error"]["code"]
         == -32020
+    )
+
+
+def test_named_page_urls_and_revision_pins(client):
+    first = call(client, "create", title="Report", markdown="First")
+    named = call(
+        client,
+        "update",
+        id=first["url"],
+        if_revision=1,
+        slug="run-42",
+        markdown="Second",
+        attachments=[{"name": "rows.csv", "text": "a,b"}],
+    )
+    assert named["slug"] == "run-42"
+    assert named["id"] == first["id"]
+    assert named["url"] == BASE + "/@alice/run-42"
+    assert call(client, "get", id=named["url"], user=None)["markdown"] == "Second"
+    pinned = named["url"] + "/r/1"
+    assert call(client, "get", id=pinned + "#method", user=None)["markdown"] == "First"
+    assert (
+        call(client, "get", id=first["url"] + "/r/2?source=example")["markdown"]
+        == "Second"
+    )
+    assert (
+        call(client, "file", id=named["url"] + "/r/2", name="rows.csv", user=None)[
+            "text"
+        ]
+        == "a,b"
+    )
+    call(client, "get", id=pinned, revision=2, error="must match")
+    call(
+        client,
+        "get",
+        id=named["url"].replace(BASE, BASE + ".invalid"),
+        error="not a file or external URL",
+    )
+    call(
+        client,
+        "file",
+        id=named["attachments"][0]["url"],
+        name="rows.csv",
+        error="not a file or external URL",
+    )
+    call(client, "update", id=pinned, if_revision=2, error="unpinned")
+    call(client, "delete", id=pinned, if_revision=2, error="unpinned")
+    call(
+        client,
+        "update",
+        id=named["url"],
+        if_revision=2,
+        slug="other",
+        error="cannot be changed",
+    )
+    call(
+        client,
+        "create",
+        title="Bad",
+        markdown="",
+        slug="not--valid",
+        error="Invalid arguments",
+    )
+    other = call(client, "create", title="Other", markdown="", slug="another-report")
+    assert other["url"] == BASE + "/@alice/another-report"
+    assert call(client, "delete", id=named["url"], if_revision=2) == {"ok": True}
+
+
+def test_dataset_rows_mcp_contract_no_auth_or_hub(client, monkeypatch):
+    def fetch(query):
+        assert query.dataset == "org/data"
+        assert query.length == 3 and query.offset == 3 and query.columns == ["label"]
+        return ptc.DatasetPage(
+            dataset="hf://datasets/org/data",
+            config="main",
+            split="train",
+            offset=query.offset,
+            columns=query.columns,
+            rows=[{"label": 1}],
+            truncated=False,
+            url="https://huggingface.co/datasets/org/data/viewer/main/train",
+        )
+
+    monkeypatch.setattr(ptc.DatasetQuery, "fetch", fetch)
+    page = call(
+        client,
+        "dataset_rows",
+        user=None,
+        dataset="hf://datasets/org/data",
+        offset=3,
+        columns=["label"],
+    )
+    assert page["rows"] == [{"label": 1}]
+    assert "nextOffset" not in page and "total" not in page
+    call(
+        client,
+        "dataset_rows",
+        user=None,
+        dataset="org/data",
+        length=11,
+        error="Invalid arguments at length",
+    )
+    call(
+        client,
+        "dataset_rows",
+        user=None,
+        dataset="hf://datasets/org/data@rev",
+        error="Invalid arguments at dataset",
     )
 
 

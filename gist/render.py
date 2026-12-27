@@ -17,13 +17,24 @@ from pygments.formatters.html import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 
 _FILE = re.compile(r"[\w.-]+")
-_REPO = re.compile(r"[\w-][\w.-]{0,95}/[\w-][\w.-]{0,95}", re.ASCII)
+_INVALID_URL_CHARS = re.compile(r"[\\\s\x00-\x1f]")
+_REPO_PART = r"[a-zA-Z0-9_][\w.-]{0,95}"
+_REPO_NAME = re.compile(_REPO_PART, re.ASCII)
+_REPO = re.compile(f"{_REPO_PART}/{_REPO_PART}", re.ASCII)
+_DOC_PRODUCT = re.compile(r"[\w.-]+", re.ASCII)
+_COLLECTION = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
+_PAPER = re.compile(r"([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?")
+_FILE_ROUTES = {"blob", "raw", "resolve", "tree"}
+_LEGACY_KINDS = {"model", "dataset"}
+_BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
+_BAD_PATH_SEGMENT = re.compile(r"[/\\\x00-\x1f]")
 _KINDS = {
     "datasets": "dataset",
     "spaces": "space",
     "buckets": "bucket",
     "models": "model",
 }
+_HIGHLIGHT_BUDGET = 96 * 1024
 _HIGHLIGHT = {
     "python",
     "py",
@@ -56,43 +67,113 @@ _END_TABLE = "</table></div>\n"
 _BARE_HF = re.compile(r"""hf://[^\s<>'"()\[\]{}*`|\\]{1,4091}""", re.IGNORECASE)
 
 
-def _hf_web(uri: str, image: bool = False) -> str:
-    """Resolve a Hub filesystem URI without fetching its contents."""
-    raw, _, fragment = uri[5:].partition("#")
-    raw, _, query = raw.partition("?")
-    segments = raw.split("/")
-    first = segments[0].lower()
-    kind = _KINDS.get(first, first)
-    if kind in _KINDS.values():
-        segments.pop(0)
+def _valid_repo_id(repo: str, legacy: bool = False) -> bool:
+    pattern = _REPO_NAME if legacy else _REPO
+    return bool(pattern.fullmatch(repo)) and ".." not in repo
+
+
+def _safe_hf_path(path: str, revision: str = "") -> bool:
+    if _BAD_PERCENT.search(path) or _BAD_PERCENT.search(revision):
+        return False
+    try:
+        # Branch refs can contain encoded slashes (refs%2Fpr%2F1); individual
+        # file path segments cannot contain separators.
+        segments = unquote(revision, errors="strict").split("/")
+        segments.extend(unquote(part, errors="strict") for part in path.split("/"))
+    except UnicodeError:
+        return False
+    return not any(
+        segment in (".", "..") or _BAD_PATH_SEGMENT.search(segment)
+        for segment in segments
+    )
+
+
+def _hf_route(raw: str, image: bool) -> str:
+    first, _, rest = raw.partition("/")
+    root = first.lower()
+    if root in {"collections", "docs", "papers"}:
+        if image:
+            return ""
+        path = rest.rstrip("/")
+        if root == "collections":
+            if _COLLECTION.fullmatch(path) and _safe_hf_path(path):
+                return f"collections/{path}"
+        elif root == "papers":
+            if match := _PAPER.fullmatch(path):
+                return f"papers/{match[1]}"
+        elif not path:
+            return "docs"
+        elif _DOC_PRODUCT.fullmatch(path.split("/", 1)[0]):
+            page = path.removesuffix(".md") if "/" in path else path
+            if _safe_hf_path(page):
+                return f"docs/{page}"
+        return ""
+
+    kind = _KINDS.get(root, root)
+    explicit_kind = kind in _KINDS.values()
+    if explicit_kind:
+        segments = rest.split("/")
     else:
         kind = "model"
-    if len(segments) < 2:
+        segments = raw.split("/")
+    # As in the MCP resolver, a legacy ID with a file path needs an explicit
+    # revision to distinguish it from the unambiguous owner/name spelling.
+    legacy = (
+        explicit_kind
+        and kind in _LEGACY_KINDS
+        and ("@" in segments[0] or not any(segments[1:]))
+    )
+    if legacy:
+        repo, at, revision = segments[0].partition("@")
+        path = "/".join(segments[1:])
+    elif len(segments) >= 2:
+        name, at, revision = segments[1].partition("@")
+        repo = f"{segments[0]}/{name}"
+        path = "/".join(segments[2:])
+    else:
         return ""
-    owner, name = segments[:2]
-    name, at, revision = name.partition("@")
-    repo = f"{owner}/{name}"
-    if not _REPO.fullmatch(repo) or ".." in repo or (at and not revision):
+    if not _valid_repo_id(repo, legacy) or (at and not revision):
         return ""
-    path = "/".join(segments[2:])
-    for part in unquote(revision + "/" + path).split("/"):
-        if part in (".", "..") or "\\" in part:
-            return ""
+    if not _safe_hf_path(path, revision):
+        return ""
+    if image and (not path or path.endswith("/")):
+        return ""
+
     prefix = "" if kind == "model" else f"{kind}s/"
-    url = f"https://huggingface.co/{prefix}{repo}"
+    route = prefix + repo
     if kind == "bucket":
-        if revision or (image and not path):
+        if revision:
             return ""
         if path:
-            is_file = image or "." in path.split("/")[-1]
-            url += ("/resolve/" if is_file else "/tree/") + path
+            is_file = image or "." in path.rsplit("/", 1)[-1]
+            route += ("/resolve/" if is_file else "/tree/") + path
+    elif (
+        kind == "dataset"
+        and not revision
+        and (path == "viewer" or path.startswith("viewer/"))
+    ):
+        if image:
+            return ""
+        route += "/" + path
     elif revision or path:
         view = (
             "tree" if not path or path.endswith("/") else "resolve" if image else "blob"
         )
-        url += f"/{view}/{revision or 'main'}"
+        route += f"/{view}/{revision or 'main'}"
         if path:
-            url += "/" + path
+            route += "/" + path
+    return route
+
+
+def _hf_web(uri: str, image: bool = False) -> str:
+    """Resolve a Hub URI without fetching its contents."""
+    if _INVALID_URL_CHARS.search(uri):
+        return ""
+    raw, _, fragment = uri[5:].partition("#")
+    raw, _, query = raw.partition("?")
+    if not (route := _hf_route(raw, image)):
+        return ""
+    url = f"https://huggingface.co/{route}"
     if query:
         url += "?" + query
     if fragment:
@@ -130,7 +211,7 @@ def _url(raw: str, files: dict[str, str], image: bool = False) -> str:
         raw = files[name]
         if raw == name or raw.startswith("/g/"):
             return raw
-    if "\\" in raw or any(c.isspace() or ord(c) < 32 for c in raw):
+    if _INVALID_URL_CHARS.search(raw):
         return ""
     try:
         parts = urlsplit(raw)
@@ -148,7 +229,7 @@ def _url(raw: str, files: dict[str, str], image: bool = False) -> str:
     return ""
 
 
-def _hub(url: str) -> tuple[str, str] | None:
+def _hub(url: str, hf_uri: bool = False) -> tuple[str, str] | None:
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or parts.netloc.lower() not in {
         "huggingface.co",
@@ -174,19 +255,45 @@ def _hub(url: str) -> tuple[str, str] | None:
     }:
         return None
     kind = _KINDS.get(path[0])
-    repo = "/".join(path[1:3] if kind else path[:2])
-    if _REPO.fullmatch(repo) and ".." not in repo:
-        return kind or "model", repo
+    segments = path[1:] if kind else path
+    kind = kind or "model"
+    if not segments:
+        return None
+    # An ordinary single-segment model URL could be a profile. Only explicit
+    # hf:// links and legacy file routes disambiguate the model case.
+    legacy = (
+        len(segments) == 1 and (kind == "dataset" or (kind == "model" and hf_uri))
+    ) or (
+        len(segments) >= 3
+        and kind in _LEGACY_KINDS
+        and segments[1] in _FILE_ROUTES
+        and segments[2] not in _FILE_ROUTES
+        and not (kind == "dataset" and segments[2] == "viewer")
+    )
+    repo = "/".join(segments[: 1 if legacy else 2])
+    if _valid_repo_id(repo, legacy):
+        return kind, repo
     return None
 
 
-def _code(body: str, lang: str) -> str:
+def _code(body: str, lang: str, env: dict) -> str:
     lang = lang.split(maxsplit=1)[0].lower() if lang.strip() else ""
     if not re.fullmatch(r"[\w+#.-]{1,32}", lang):
         lang = ""
-    if lang in _HIGHLIGHT and len(body) <= 16_384:
+    can_highlight = lang in _HIGHLIGHT and len(body) <= 16_384
+    if can_highlight:
+        size = (
+            len(body) if body.isascii() else len(body.encode("utf-8", "surrogatepass"))
+        )
+        env["highlight_budget"] -= size
+    if can_highlight and env["highlight_budget"] >= 0:
         lexer = get_lexer_by_name(lang, stripnl=False, ensurenl=False)
-        content = highlight(body, lexer, HtmlFormatter(nowrap=True))
+        # The formatter builds a stylesheet even in nowrap mode. Reuse it within
+        # this document without sharing formatter caches across concurrent renders.
+        formatter = env.get("code_formatter")
+        if formatter is None:
+            formatter = env["code_formatter"] = HtmlFormatter(nowrap=True)
+        content = highlight(body, lexer, formatter)
     else:
         content = escape(body)
     return (
@@ -394,13 +501,14 @@ class _Renderer(RendererHTML):
             token.attrSet("aria-label", "Link to section")
             return self.renderToken(tokens, idx, options, env)
 
+        hf_uri = token.attrs["href"][:5].lower() == "hf://"
         url = _destination(token, "href", env)
         if not url:
             token.attrs.clear()
         else:
             token.attrSet("href", url)
             token.attrSet("rel", "ugc noopener noreferrer")
-            if hub := _hub(url):
+            if hub := _hub(url, hf_uri):
                 kind, repo = hub
                 token.attrSet("class", "hub-link")
                 token.attrSet("data-hub-id", repo)
@@ -436,17 +544,17 @@ class _Renderer(RendererHTML):
     def fence(self, tokens, idx, options, env):
         token = tokens[idx]
         if token.info.strip() == "chart":
-            return _chart(token.content) or _code(token.content, "chart")
-        return _code(token.content, token.info)
+            return _chart(token.content) or _code(token.content, "chart", env)
+        return _code(token.content, token.info, env)
 
     def code_block(self, tokens, idx, options, env):
-        return _code(tokens[idx].content, "")
+        return _code(tokens[idx].content, "", env)
 
     def metrics(self, tokens, idx, options, env):
         token = tokens[idx]
         if token.info.strip() == "metrics":
-            return _metrics(token.content) or _code(token.content, "metrics")
-        return _code(token.content, token.info)
+            return _metrics(token.content) or _code(token.content, "metrics", env)
+        return _code(token.content, token.info, env)
 
 
 _md = (
@@ -463,8 +571,11 @@ _md = (
     .use(colon_fence_plugin)
 )
 _md.core.ruler.push("disclosures", _disclosures)
-_md.inline.add_terminator_char("h")
-_md.inline.add_terminator_char("H")
+# Stop the text rule at hf://, not at every h or H in ordinary words. Keep
+# the base terminators (including those registered by the GFM autolink plugin).
+_md.inline.terminator_re = re.compile(
+    _md.inline.terminator_re.pattern + r"|[hH](?=[fF]://)"
+)
 _md.inline.ruler.push("bare_hf", _bare_hf)
 _md.renderer.rules["colon_fence"] = _md.renderer.rules["metrics"]
 
@@ -472,6 +583,13 @@ _md.renderer.rules["colon_fence"] = _md.renderer.rules["metrics"]
 def render(markdown: str, files: dict[str, str]) -> str:
     """Render to HTML for `.prose`; `files` maps names to revision URLs or preview names."""
     try:
-        return _md.render(markdown, {"files": files, "link_budget": 2_000_000})
+        return _md.render(
+            markdown,
+            {
+                "files": files,
+                "link_budget": 2_000_000,
+                "highlight_budget": _HIGHLIGHT_BUDGET,
+            },
+        )
     except RecursionError:
-        return _code(markdown, "text")
+        return _code(markdown, "text", {})

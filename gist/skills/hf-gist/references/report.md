@@ -45,3 +45,19 @@ from a single run.
   `[model](hf://models/ORG/MODEL)`, `hf://datasets/ORG/DATASET`,
   `[demo](hf://spaces/ORG/SPACE)` or `[artifacts](hf://buckets/ORG/BUCKET)`.
   Ordinary huggingface.co URLs work too. Private metadata is never fetched.
+
+
+## Dataset rows
+
+For a small public sample, call `hf_gist_dataset_rows(dataset="hf://datasets/org/repo",
+config=..., split=..., length=3, columns=[...])`. Omit config/split to discover
+defaults. Keep to a few rows and selected columns (max 10 rows, 8 columns).
+Main branch only. Check `truncated` before quoting cells; `nextOffset` may be
+present. Include config, split and offset when pasting rows into a Markdown
+table: the table is a **frozen sample**, not a live query. To let readers look
+up current public rows, include a dataset link; its info card has **Preview
+rows** when the Dataset Viewer is available. To point to a row in the public Viewer,
+use a stable Hub link such as
+`https://huggingface.co/datasets/org/repo/viewer/config/split?row=N`.
+Append `?row=<offset>` to the result's `url` to link a specific row.
+Avoid embedding temporary Viewer asset URLs.

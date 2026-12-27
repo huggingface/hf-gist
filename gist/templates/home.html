@@ -46,7 +46,7 @@
     {% for item in items %}
     <li>
       <div class="summary">
-        <a class="gist-title" href="/g/{{ item.id }}">{{ item.title }}</a>
+        <a class="gist-title" href="{{ item.url }}">{{ item.title }}</a>
         <div class="byline">
           <time datetime="{{ item.updatedAt }}">{{ item.updatedAt[:10] }}</time>
           <span>Rev {{ item.revision }}</span>

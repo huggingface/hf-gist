@@ -9,6 +9,17 @@
       {% if doc %}<span>Revision {{ doc.revision }}</span>{% endif %}
     </div>
     <textarea id="title" aria-label="Title" required rows="1" placeholder="Gist title" autocomplete="off">{{ doc.title if doc else '' }}</textarea>
+    <div class="permalink-field">
+      <label for="slug">Permalink <span class="fine">{{ '· Permanent' if doc and doc.slug else '· Optional' }}</span></label>
+      <div class="permalink-input">
+        <span aria-hidden="true">/@{{ owner }}/</span>
+        <input id="slug" name="slug" type="text" value="{{ (doc.slug or '') if doc else '' }}"
+               pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="64" placeholder="e.g. experiment-notes"
+               autocapitalize="none" autocomplete="off" spellcheck="false"
+               aria-describedby="slug-help"{% if doc and doc.slug %} readonly{% endif %}>
+      </div>
+      <p id="slug-help" class="fine">This URL is public, guessable, and permanent once set. Use 1–64 lowercase letters or digits, with single hyphens between words.</p>
+    </div>
     <div class="notebook">
       <div class="paper-bar">
         <div class="switch" role="group" aria-label="Editor mode">
@@ -43,9 +54,9 @@
     </template>
     <div class="error" role="alert" id="error"></div>
     <div class="bar endbar">
-      <p class="fine">Anyone with the link can read this gist, including previous revisions.</p>
+      <p class="fine">Anyone with the link can read every revision. Files keep their metadata.</p>
       <div class="tools">
-        <a class="btn plain" href="{{ '/g/' ~ doc.id if doc else '/' }}">Cancel</a>
+        <a class="btn plain" href="{{ doc.url if doc else '/' }}">Cancel</a>
         <button type="submit" class="btn solid" id="publish">{{ 'Save changes' if doc else 'Publish gist' }} {{ icon('arrow', 16) }}</button>
       </div>
     </div>

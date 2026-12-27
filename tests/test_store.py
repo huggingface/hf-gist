@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +40,7 @@ def test_owner_list_history_and_absolute_urls(store, tmp_path):
         "url": url,
         "uri": f"hf-gist://{id}",
         "owner": "alice",
+        "slug": None,
         "title": "First",
         "markdown": "Hi",
         "revision": 1,
@@ -78,6 +80,173 @@ def test_owner_list_history_and_absolute_urls(store, tmp_path):
         error(404, s.get, "../no")
     moved = Store(tmp_path, "https://other.example/").get(id)
     assert moved["attachments"][0]["url"].startswith("https://other.example/g/")
+
+
+def test_slug_create_is_scoped_and_never_reused(store, tmp_path):
+    slug = "v2-" + "x" * 61
+    first = store.create("alice", "First", "", [upload("one.txt")], slug=slug)
+    id = first["id"]
+    assert first["slug"] == slug
+    assert first["url"] == f"{BASE}/@alice/{slug}"
+    assert first["uri"] == f"hf-gist://{id}"
+    assert first["attachments"][0]["url"] == f"{BASE}/g/{id}/r/1/files/one.txt"
+    assert len(next((tmp_path / "commits").iterdir()).name.encode()) <= 255
+    bob = store.create("bob", "Second", "", slug=slug)
+    error(409, store.create, "alice", "Duplicate", "", slug=slug)
+    store.delete("alice", id, 1)
+    for s in (store, Store(tmp_path, BASE)):
+        assert s.resolve("bob", slug) == bob["id"]
+        assert s.get(bob["id"]) == bob
+        error(404, s.resolve, "alice", slug)
+        error(404, s.get, id)
+        error(409, s.create, "alice", "No reuse", "", slug=slug)
+        other = s.create("alice", "Other", "")
+        error(409, s.update, "alice", other["id"], 1, slug=slug)
+
+
+@pytest.mark.parametrize(
+    "slug", ["", "A", "é", "a_b", "a--b", "-a", "a-", " a", "a/", "a\n", "x" * 65, 1]
+)
+def test_invalid_slug(store, slug):
+    error(422, store.create, "a", "T", "", slug=slug)
+    first = store.create("a", "T", "")
+    error(422, store.update, "a", first["id"], 1, slug=slug)
+    error(404, store.resolve, "a", slug)
+    assert store.get(first["id"]) == first
+
+
+def test_slug_can_be_set_on_legacy_gist(tmp_path, store):
+    first = store.create("a", "T", "", [upload("one.txt")])
+    id = first["id"]
+    manifest = next((tmp_path / "objects" / id).glob("*.json"))
+    legacy = json.loads(manifest.read_bytes())
+    del legacy["slug"]
+    manifest.write_text(json.dumps(legacy))
+
+    recovered = Store(tmp_path, BASE)
+    assert recovered.get(id) == first
+    error(404, recovered.resolve, "a", "new-slug")
+    error(404, recovered.resolve, None, "new-slug")
+    error(403, recovered.update, "alice", id, 1, slug="new-slug")
+    second = recovered.update("a", id, 1, slug="new-slug")
+    assert second["id"] == id
+    assert second["url"] == f"{BASE}/@a/new-slug"
+    assert second["attachments"][0]["url"] == f"{BASE}/g/{id}/r/2/files/one.txt"
+    error(409, recovered.update, "a", id, 2, slug="different")
+    assert recovered.update("a", id, 2, slug="new-slug")["revision"] == 3
+    latest = recovered.update("a", id, 3, slug=None)
+    for s in (recovered, Store(tmp_path, BASE)):
+        assert s.resolve("a", "new-slug") == id
+        assert s.get(id, 1) == {**first, "slug": "new-slug", "url": second["url"]}
+        assert s.get(id, 2) == second
+        assert s.get(id) == latest and latest["slug"] == "new-slug"
+        assert s.list("a") == [{k: v for k, v in latest.items() if k != "markdown"}]
+
+
+def test_simultaneous_slug_claims(store, tmp_path):
+    base = store.create("a", "T", "")
+    barrier = Barrier(8)
+
+    def race(n):
+        barrier.wait(timeout=5)
+        try:
+            if n == 0:
+                return store.update("a", base["id"], 1, slug="shared")
+            return store.create("a", str(n), "", slug="shared")
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(race, range(8)))
+    assert results.count(409) == 7
+    id = store.resolve("a", "shared")
+    assert Store(tmp_path, BASE).resolve("a", "shared") == id
+    assert store.get(id) in results
+
+
+def test_interrupted_manifest_releases_slug(store, monkeypatch):
+    first = store.create("a", "T", "")
+
+    def fail(*args, **kwargs):
+        raise OSError("manifest write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fail)
+        with pytest.raises(OSError, match="manifest write failed"):
+            store.update("a", first["id"], 1, slug="available")
+    assert store.get(first["id"]) == first
+    error(404, store.resolve, "a", "available")
+    second = store.create("a", "Second", "", slug="available")
+    assert store.resolve("a", "available") == second["id"]
+
+
+@pytest.mark.parametrize("persisted", [True, False])
+def test_uncertain_slug_claim_is_held_until_restart(
+    store, tmp_path, monkeypatch, persisted
+):
+    first = store.create("a", "T", "")
+    id = first["id"]
+    write = Path.write_bytes
+
+    def uncertain(path, data):
+        assert path.parent == tmp_path / "commits"
+        if persisted:
+            write(path, data)
+        raise OSError("close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", uncertain)
+        with pytest.raises(OSError, match="close failed"):
+            store.update("a", id, 1, slug="maybe")
+    error(404, store.resolve, "a", "maybe")
+    error(409, store.create, "a", "Conflict", "", slug="maybe")
+    recovered = Store(tmp_path, BASE)
+    if persisted:
+        assert recovered.resolve("a", "maybe") == id
+        assert recovered.get(id)["slug"] == "maybe"
+        error(409, recovered.create, "a", "Conflict", "", slug="maybe")
+    else:
+        assert recovered.get(id) == first
+        new = recovered.create("a", "New", "", slug="maybe")
+        assert recovered.resolve("a", "maybe") == new["id"]
+
+
+@pytest.mark.parametrize("field", ["id", "key", "slug", "missing-slug"])
+def test_tampered_manifest_does_not_hide_other_gists(store, tmp_path, field):
+    doc = store.create("a", "T", "", [upload("one.txt")], slug="original")
+    other = store.create("a", "Other", "", [upload("one.txt")])
+    manifest = next((tmp_path / "objects" / doc["id"]).glob("*.json"))
+    corrupted = json.loads(manifest.read_bytes())
+    if field == "key":
+        corrupted["attachments"][0]["key"] = "../" + other["id"]
+    elif field == "missing-slug":
+        del corrupted["slug"]
+    else:
+        corrupted[field] = other["id"] if field == "id" else "different"
+    manifest.write_text(json.dumps(corrupted))
+
+    recovered = Store(tmp_path, BASE)
+    assert recovered.resolve("a", "original") == doc["id"]
+    error(404, recovered.resolve, "a", "different")
+    error(503, recovered.get, doc["id"])
+    error(503, recovered.file, doc["id"], 1, "one.txt")
+    assert recovered.list("a") == [{k: v for k, v in other.items() if k != "markdown"}]
+    assert recovered.get(other["id"]) == other
+    assert recovered.file(other["id"], 1, "one.txt") == (b"hello", "text/plain")
+
+
+def test_truncated_blob_does_not_hide_other_gists(store, tmp_path):
+    doc = store.create("a", "T", "", [upload("one.txt")])
+    other = store.create("a", "Other", "", [upload("one.txt")])
+    folder = tmp_path / "objects" / doc["id"]
+    blob = next(p for p in folder.iterdir() if not p.suffix)
+    blob.write_bytes(b"he")
+
+    recovered = Store(tmp_path, BASE)
+    assert recovered.get(doc["id"]) == doc
+    error(503, recovered.file, doc["id"], 1, "one.txt")
+    assert recovered.get(other["id"]) == other
+    assert recovered.file(other["id"], 1, "one.txt") == (b"hello", "text/plain")
 
 
 def test_attachment_history(store, tmp_path):

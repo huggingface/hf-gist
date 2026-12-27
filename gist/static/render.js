@@ -17,7 +17,11 @@
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       const request = fetch(url, {credentials: "omit"})
         .then(response => response.ok ? response.json() : null)
-        .catch(() => null);
+        .catch(() => null)
+        .then(data => {
+          if (!data) cache.delete(url);
+          return data;
+        });
       cache.set(url, request);
     }
     return cache.get(url);
@@ -92,10 +96,101 @@
         details.append(row);
       }
       if (details.childElementCount) visit.before(details);
+      if (link.dataset.hubKind === "dataset") {
+        const sample = element("button", "Preview rows");
+        sample.className = "btn sample-rows";
+        sample.type = "button";
+        sample.addEventListener("click", () => previewRows(link, data.title));
+        visit.before(sample);
+      }
     } else {
       description.textContent = "Preview unavailable.";
     }
     place();
+  }
+
+  function previewRows(link, canonical) {
+    const button = active.button;
+    hide();
+    const dialog = document.getElementById("rows");
+    const source = dialog.querySelector(".row-source");
+    const status = dialog.querySelector(".row-status");
+    const grid = dialog.querySelector(".row-grid");
+    const viewer = dialog.querySelector("a");
+    const prev = dialog.querySelector('[data-page="prev"]');
+    const next = dialog.querySelector('[data-page="next"]');
+    const url = new URL(link.href);
+    const dataset = canonical || link.dataset.hubId;
+    const query = new URLSearchParams({dataset});
+    // Dataset Viewer only samples main, never a pinned historical version.
+    const path = url.pathname.split("/");
+    if (path[4] === "viewer") {
+      try {
+        if (path[5]) query.set("config", decodeURIComponent(path[5]));
+        if (path[6]) query.set("split", decodeURIComponent(path[6]));
+      } catch { /* Fall back to the first available split. */ }
+    }
+    for (const field of ["config", "split"]) {
+      if (url.searchParams.has(field)) query.set(field, url.searchParams.get(field));
+    }
+    source.textContent = dataset;
+    viewer.href = link.href;
+    const controller = new AbortController();
+    dialog.onclose = () => {
+      controller.abort();
+      button.focus({preventScroll: true});
+    };
+    dialog.showModal();
+
+    async function load(offset) {
+      prev.disabled = next.disabled = true;
+      grid.replaceChildren();
+      status.textContent = "Loading public rows from main…";
+      query.set("offset", offset);
+      try {
+        const response = await fetch(`/api/dataset?${query}`, {
+          credentials: "omit", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Viewer unavailable");
+        const page = await response.json();
+        if (controller.signal.aborted) return;
+        source.textContent = `${dataset} · main · ${page.config} / ${page.split}`;
+        viewer.href = `${page.url}?row=${offset}`;
+        query.set("config", page.config);
+        query.set("split", page.split);
+        status.textContent = page.rows.length
+          ? (page.total == null ? `${page.rows.length} rows` : `${page.total.toLocaleString()} total rows`) +
+            (page.truncated ? " · Shortened preview" : "")
+          : "No rows here.";
+        const table = document.createElement("table");
+        const head = table.createTHead().insertRow();
+        head.append(element("th", "Row"));
+        for (const col of page.columns) head.append(element("th", col));
+        const body = table.createTBody();
+        for (const [index, row] of page.rows.entries()) {
+          const tr = body.insertRow();
+          const number = element("th", `#${offset + index}`);
+          number.scope = "row";
+          tr.append(number);
+          for (const col of page.columns) {
+            const cell = tr.insertCell();
+            cell.dataset.name = col;
+            cell.textContent = row[col] ?? "—";
+          }
+        }
+        grid.append(table);
+        grid.scrollTo(0, 0);
+        prev.disabled = offset === 0;
+        next.disabled = page.nextOffset == null;
+        prev.onclick = () => load(Math.max(0, offset - 3));
+        next.onclick = () => load(page.nextOffset);
+      } catch (error) {
+        if (!controller.signal.aborted) status.textContent =
+          "No public sample available. Try opening the dataset on Hugging Face.";
+      }
+    }
+    const start = Number(url.searchParams.get("offset") || url.searchParams.get("row"));
+    load(Number.isSafeInteger(start) && start >= 0 ? start : 0);
   }
 
   document.addEventListener("pointerover", event => {
@@ -126,7 +221,7 @@
     if (event.key === "Escape" && active) active.pinned ? dismiss() : hide();
   });
   window.addEventListener("resize", place);
-  document.addEventListener("scroll", place, true);
+  document.addEventListener("scroll", place, {capture: true, passive: true});
 
   async function copy(button) {
     const code = button.closest(".code-block").querySelector("code");

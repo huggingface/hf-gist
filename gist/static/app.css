@@ -355,6 +355,8 @@ code, pre {font-family: var(--mono)}
   margin-top: 6px;
 }
 .file a, .filename {margin-right: auto; color: var(--ink); min-width: 0}
+.filename {overflow-wrap: anywhere}
+.file a .filename {white-space: normal}
 .file a:hover {color: var(--accent)}
 .file span:not(.filename) {white-space: nowrap}
 
@@ -378,6 +380,33 @@ code, pre {font-family: var(--mono)}
   line-height: 1.25;
   font-weight: 700;
 }
+.permalink-field {margin-bottom: 18px}
+.permalink-field label {font-size: 14px; font-weight: 650}
+.permalink-field label span {font-weight: 400}
+.permalink-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 460px;
+  padding: 6px 10px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 10px;
+  font: 16px/1.4 var(--mono);
+}
+.permalink-input span {color: var(--muted); overflow-wrap: anywhere}
+.permalink-input input {
+  flex: 1 1 8ch;
+  min-width: 0;
+  width: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+.permalink-field p {margin: 4px 0 0}
 input::placeholder, textarea::placeholder {color: var(--muted); opacity: .95}
 .notebook {box-shadow: 0 6px 20px -9px #10183014}
 .dragging .notebook {outline: 3px dashed var(--accent)}
@@ -461,11 +490,13 @@ dialog::backdrop {background: #080e1b80; backdrop-filter: blur(3px)}
 }
 #viewer[open] {display: grid; grid-template-rows: auto minmax(0, 1fr) auto}
 #viewer-controls {display: flex; justify-content: end; padding: 8px 12px}
-#viewer-controls button {height: 46px; min-width: 46px; border-radius: 12px}
-#viewer-controls button:last-child {margin-left: 24px}
-#viewer-controls button:hover {background: #ffffff21}
-#viewer-scroll {overflow: auto; display: flex; overscroll-behavior: contain}
+#viewer-controls :is(button,a) {height: 46px; min-width: 46px; border-radius: 12px}
+#viewer-original {display: inline-flex; align-items: center; padding-inline: 8px; white-space: nowrap}
+#viewer-controls :is(button:enabled,a):hover {background: #ffffff21}
+html:has(#viewer[open]) {overflow: hidden}
+#viewer-scroll {overflow: auto; display: flex; min-width: 0; overscroll-behavior: contain}
 #viewer img {display: block; margin: auto; flex: none; cursor: zoom-in; align-self: start}
+#viewer img.zoomed {cursor: zoom-out}
 #viewer-caption {text-align: center; max-height: 18vh; overflow: auto; overflow-wrap: anywhere; padding: 14px; font-size: 14px}
 
 @media (max-width: 930px) {

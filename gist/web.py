@@ -19,6 +19,7 @@ from starlette.routing import Route
 
 from .auth import Auth
 from .card import social_card
+from .dataset import DatasetQuery
 from .hub import Hub
 from .metrics import Views
 from .ptc import build_mcp
@@ -29,8 +30,8 @@ HERE = Path(__file__).parent
 TEMPLATES = Jinja2Templates(directory=HERE / "templates")
 BODY_LIMIT = 24 * 1024**2
 CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' https: blob: data:; base-uri 'none'; object-src 'none'; "
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+    "img-src 'self' https: blob:; base-uri 'none'; object-src 'none'; "
     "form-action 'self'; frame-ancestors 'self' https://huggingface.co"
 )
 
@@ -45,12 +46,14 @@ class Attachment(Payload):
 
 
 class New(Payload):
+    slug: str | None = None
     title: str
     markdown: str
     attachments: list[Attachment] = Field(default_factory=list, max_length=20)
 
 
 class Change(Payload):
+    slug: str | None = None
     ifRevision: int
     title: str | None = None
     markdown: str | None = None
@@ -82,6 +85,7 @@ def create_app(root=None, base_url=None):
     root.mkdir(exist_ok=True, parents=True)
     store = Store(root, base_url)
     views = Views(root, store)
+    hub = Hub()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -100,28 +104,34 @@ def create_app(root=None, base_url=None):
         finally:
             stop.set()
             await task
+            await hub.close()
             await asyncio.to_thread(views.flush)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=1200)
 
-    @app.middleware("http")
-    async def policy(request, call_next):
+    async def guarded_request(request, call_next):
         if request.url.path.startswith("/api/") and request.method in {
             "POST",
             "PATCH",
             "DELETE",
         }:
             try:
-                await auth.required(request)
+                request.state.author = await auth.required(request)
             except HTTPException as exc:
                 return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            # The Space proxy and Uvicorn enforce HTTP framing. Reject chunked
+            # API writes; MCP independently limits its input while streaming.
             length = request.headers.get("content-length", "")
             if not length.isdigit() or len(length) > 10 or int(length) > BODY_LIMIT:
                 return JSONResponse(
                     {"detail": "Provide Content-Length up to 24 MiB."}, status_code=413
                 )
-        response = await call_next(request)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def policy(request, call_next):
+        response = await guarded_request(request, call_next)
         h = response.headers
         h["Content-Security-Policy"] = CSP
         h["Referrer-Policy"] = "no-referrer"
@@ -139,7 +149,7 @@ def create_app(root=None, base_url=None):
     auth = Auth(app, base_url)
     app.state.auth = auth
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-    app.add_api_route("/api/hub", Hub().load, methods=["GET"])
+    app.add_api_route("/api/hub", hub.load, methods=["GET"])
     mcp = build_mcp(store, auth.bearer, views.stats)
     for path in ("/mcp", "/mcp/"):
         app.router.routes.append(Route(path, mcp, methods=["GET", "POST", "DELETE"]))
@@ -172,7 +182,12 @@ def create_app(root=None, base_url=None):
             HTTPException(422, f"{'.'.join(map(str, first['loc']))}: {first['msg']}"),
         )
 
-    Author = Annotated[str, Depends(auth.required)]
+    async def author(request: Request):
+        if request.method == "GET":
+            return await auth.required(request)
+        return request.state.author
+
+    Author = Annotated[str, Depends(author)]
     Visitor = Annotated[str | None, Depends(auth.optional)]
 
     def dashboard(owner):
@@ -210,13 +225,29 @@ def create_app(root=None, base_url=None):
             raise HTTPException(403, "Only the author can edit this gist.")
         return page(request, "editor", owner, doc=doc)
 
+    @app.get("/api/dataset")
+    def dataset_rows(
+        dataset: str,
+        config: str | None = None,
+        split: str | None = None,
+        offset: int = 0,
+    ):
+        # Browser previews are deliberately smaller than the typed MCP tool.
+        try:
+            query = DatasetQuery(
+                dataset=dataset, config=config, split=split, offset=offset
+            )
+        except ValueError:
+            raise HTTPException(422, "Invalid dataset preview request.") from None
+        return query.fetch()
+
     @app.get("/api/gists")
     def listing(owner: Author):
         return {"items": dashboard(owner)}
 
     @app.post("/api/gists", status_code=201)
     def create(data: New, owner: Author):
-        return store.create(owner, **data.model_dump())
+        return store.create(owner, **data.model_dump(exclude_none=True))
 
     @app.get("/api/gists/{id}")
     def get(id: str, revision: int | None = None):
@@ -225,7 +256,10 @@ def create_app(root=None, base_url=None):
     @app.patch("/api/gists/{id}")
     def update(id: str, data: Change, owner: Author):
         return store.update(
-            owner, id, data.ifRevision, **data.model_dump(exclude={"ifRevision"})
+            owner,
+            id,
+            data.ifRevision,
+            **data.model_dump(exclude={"ifRevision"}, exclude_none=True),
         )
 
     @app.delete("/api/gists/{id}")
@@ -244,8 +278,11 @@ def create_app(root=None, base_url=None):
         }
 
     @lru_cache(maxsize=64)
-    def rendered(markdown, files):
-        return render(markdown, dict(files))
+    def rendered(id, revision):
+        # Immutable revisions: avoid retaining a second Markdown copy as the key.
+        doc = store.get(id, revision)
+        files = {a["name"]: a["url"].removeprefix(base_url) for a in doc["attachments"]}
+        return render(doc["markdown"], files)
 
     @app.api_route("/g/{id}", methods=["GET", "HEAD"])
     def reader(request: Request, id: str, owner: Visitor):
@@ -255,17 +292,22 @@ def create_app(root=None, base_url=None):
     def revision(request: Request, id: str, revision: int, owner: Visitor):
         return read(request, id, owner, revision)
 
+    @app.api_route("/@{author}/{slug}", methods=["GET", "HEAD"])
+    def permalink(request: Request, author: str, slug: str, owner: Visitor):
+        return read(request, store.resolve(author, slug), owner, None)
+
+    @app.api_route("/@{author}/{slug}/r/{revision}", methods=["GET", "HEAD"])
+    def pinned(request: Request, author: str, slug: str, revision: int, owner: Visitor):
+        return read(request, store.resolve(author, slug), owner, revision)
+
     def read(request, id, owner, revision):
         doc = store.get(id, revision)
-        files = tuple(
-            (a["name"], a["url"].removeprefix(base_url)) for a in doc["attachments"]
-        )
         response = page(
             request,
             "reader",
             owner,
             doc=doc,
-            html=rendered(doc["markdown"], files),
+            html=rendered(id, doc["revision"]),
             historical=revision is not None,
             latest_revision=store.get(id)["revision"]
             if revision is not None

@@ -180,3 +180,56 @@ async def test_hub_metadata(monkeypatch):
     with pytest.raises(HTTPException) as err:
         await hub.load("model", "../foo")
     assert err.value.status_code == 400
+
+
+async def test_hub_negative_cache_and_deduplication(monkeypatch):
+    import asyncio
+
+    import httpx
+    from fastapi import HTTPException
+
+    from gist.hub import Hub
+
+    calls = []
+
+    async def missing(client, url, **kwargs):
+        calls.append(url)
+        await asyncio.sleep(0)
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", missing)
+    hub = Hub()
+
+    async def visit():
+        with pytest.raises(HTTPException) as err:
+            await hub.load("model", "test/unavailable")
+        assert err.value.status_code == 404
+
+    await asyncio.gather(*(visit() for _ in range(5)))
+    await visit()
+    assert len(calls) == 1
+    await hub.close()
+
+
+def test_unlisted_permalink_preserves_history(app):
+    with TestClient(app, base_url=URL) as c:
+        denied = c.post("/api/gists", json={})
+        assert "no-store" in denied.headers["cache-control"]
+        sign_in(c)
+        first = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={"title": "Trial", "markdown": "Report v1"},
+        ).json()
+        api = "/api/gists/" + first["id"]
+        latest = c.patch(
+            api,
+            headers=WRITE,
+            json={"slug": "my-study", "markdown": "Report v2", "ifRevision": 1},
+        ).json()
+        assert latest["url"] == URL + "/@alice/my-study"
+        c.post("/logout", headers=WRITE)
+        assert "Report v1" in c.get(latest["url"] + "/r/1").text
+        assert "Report v2" in c.get(first["url"]).text
+        assert c.get("/@bob/my-study").status_code == 404
+        assert c.head(latest["url"]).status_code == 200
