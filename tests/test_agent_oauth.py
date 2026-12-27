@@ -471,7 +471,22 @@ def test_mobile_device_code_entry(site):
         page.goto(site + "/login/callback?code=test")
         page.goto(device["verification_uri"])
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.fill("input[name=user_code]", device["user_code"].lower().replace("-", ""))
+        field = page.get_by_label("Enter the code shown in your terminal")
+        code = device["user_code"]
+        assert "with or without the hyphen" in page.inner_text("main")
+        field.press_sequentially(code[:4].lower())
+        assert field.input_value() == code[:5]
+        field.press("Backspace")
+        assert field.input_value() == code[:4]
+        field.press_sequentially(code[4:].lower())
+        assert field.input_value() == code
+        field.clear()
+        field.press_sequentially(code.lower().replace("-", ""))
+        assert field.input_value() == code
+        field.fill(code.lower().replace("-", ""))
+        assert field.input_value() == code
+        field.fill(code)
+        assert field.input_value() == code
         page.click("main button[type=submit]")
         assert page.inner_text("#user-code") == device["user_code"]
         assert "matches your terminal" in page.inner_text("main .warning")

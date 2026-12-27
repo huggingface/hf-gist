@@ -34,6 +34,20 @@ const gist = (() => {
       login.rel = "noopener";
     }
   }
+  const agentCode = $("#agent-code");
+  agentCode?.addEventListener("input", event => {
+    if (event.isComposing) return;
+    const raw = agentCode.value;
+    const letters = raw.replace(/-/g, "").toUpperCase();
+    const before = raw.slice(0, agentCode.selectionStart).replace(/-/g, "").length;
+    // Leave the separator off when backspacing through the middle of the code.
+    const deleting = event.inputType?.startsWith("delete");
+    const grouped = letters.length > 4 || (letters.length === 4 && !deleting);
+    agentCode.value = grouped ? `${letters.slice(0, 4)}-${letters.slice(4)}` : letters;
+    const caret = before + Number(grouped && (before > 4 || (before === 4 && !deleting)));
+    agentCode.setSelectionRange(caret, caret);
+  });
+
   for (const time of all("time[datetime]")) {
     const date = new Date(time.dateTime);
     time.textContent = date.toLocaleDateString("en", { dateStyle: "medium" });
