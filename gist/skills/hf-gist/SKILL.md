@@ -36,7 +36,8 @@ you need. Tool results are dictionaries.
   removes access to **all versions and files**.
 
 Use `hf://` for Hub previews: `hf://models/owner/repo`,
-`hf://datasets/org/data`, `hf://spaces/org/demo`, `hf://buckets/org/bucket`.
+`hf://datasets/org/data`, `hf://spaces/org/demo`, `hf://buckets/org/bucket`,
+`hf://papers/2405.02730` or `hf://collections/owner/slug`.
 Examples: `[Baseline](hf://models/org/model)` and a public, pinned Hub image
 `![Plot](hf://models/org/name@rev/plot.png)` (use the real revision and path).
 

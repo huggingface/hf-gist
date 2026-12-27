@@ -44,7 +44,11 @@ from a single run.
 - Prefer `hf://` for Hub metadata previews, as a visible URI or named link:
   `[model](hf://models/ORG/MODEL)`, `hf://datasets/ORG/DATASET`,
   `[demo](hf://spaces/ORG/SPACE)` or `[artifacts](hf://buckets/ORG/BUCKET)`.
-  Ordinary huggingface.co URLs work too. Private metadata is never fetched.
+  Cite papers with `hf://papers/2405.02730` and collections with
+  `hf://collections/owner/slug`. Ordinary huggingface.co URLs work too.
+  Previews show current public metadata, not a historical snapshot.
+  To reference a PR, use `hf://models/ORG/MODEL@refs/pr/10/README.md`;
+  for reproducibility, prefer a commit hash.
 
 
 ## Dataset rows

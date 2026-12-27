@@ -105,8 +105,16 @@ and `truncated` before quoting. At most 10 rows, 8 columns, 256 characters per c
 ## Format
 
 GitHub-style Markdown, code highlighting, footnotes, callouts, tables,
-`:::metrics`, JSON `chart` fences (line or bar), and `hf://` links. Hub
-metadata is public-only, loaded on hover or tap. No arbitrary HTML or scripts.
+`:::metrics`, JSON `chart` fences (line or bar), and `hf://` links. No arbitrary
+HTML or scripts.
+
+Hover or tap the info button for live public metadata on models, datasets,
+Spaces, buckets, papers and collections. For example, `hf://papers/2405.02730`
+and `hf://collections/owner/slug` work alongside ordinary Hub URLs. A link
+like `hf://models/owner/model@refs/pr/10/README.md` opens the file on the PR;
+the preview describes the repository, not that revision. Bucket links open
+the browser, while embedded bucket images resolve the file directly.
+
 Click or tap images to zoom. Reference files by name: `![Accuracy](plot.png)`.
 For public Hub images, use `![Accuracy](hf://models/owner/model@revision/plot.png)`
 or `![Plot](hf://datasets/owner/dataset/plot.png)`. Pin a commit to avoid drift.
@@ -129,9 +137,14 @@ Successful bearer identity checks are cached by token digest for 60 seconds.
 
 The store writes immutable blobs, manifests and commit markers. Deletion writes
 a tombstone before object cleanup; failed cleanups retry at startup. Back up
-the private bucket as a unit. Markdown rendering, social cards and hot files
-are cached in process. View totals flush every minute and at graceful shutdown;
-they are approximate after an interruption. A sleeping Space may delay previews.
+the private bucket as a unit. `gist.store` logs startup index recovery and
+successful publication times in milliseconds. These measure local operations,
+not confirmation that a mounted write reached remote storage.
+
+Static asset URLs include a content fingerprint and can be cached for a year.
+Markdown rendering, social cards and hot files are cached in process. View
+totals flush every minute and at graceful shutdown; they are approximate after
+an interruption. A sleeping Space may delay previews.
 
 For local development use Python 3.13 and `uv sync`, then
 `GIST_ALLOWLIST=yourname uv run uvicorn gist.main:app --port 7860`.
