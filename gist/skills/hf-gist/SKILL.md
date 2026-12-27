@@ -24,6 +24,7 @@ unprefixed names and the fields of each tool's structured result.
   `references/report.md` from this skill or read the MCP resource
   `skill://huggingface/hf-gist/references/report.md`.
 - Return the saved `url` (latest); append `/r/<revision>` for a pinned citation.
+  Append `.md` to either URL for the original Markdown instead of the rendered page.
   For a named permalink, set `slug` on create or once on update
   (1–64 lowercase letters or digits, single hyphens between words).
   Named links are stable and guessable, not private. If create times out, check

@@ -140,6 +140,10 @@ def test_publish_through_browser_read_through_mcp(app, tmp_path):
         assert client.get(api + "/stats").status_code == 401
         assert client.get(url + "/edit", follow_redirects=False).status_code == 307
         assert client.get(doc["attachments"][0]["url"]).content == b"a\n"
+        source = client.get(url + ".md")
+        assert source.content == data["markdown"].encode()
+        assert source.headers["x-content-type-options"] == "nosniff"
+        assert "no-store" in source.headers["cache-control"]
         anon = client.get(url)
         assert anon.status_code == 200 and "A second draft" in anon.text
         assert "<script>hi()" not in anon.text
@@ -192,6 +196,8 @@ def test_publish_through_browser_read_through_mcp(app, tmp_path):
         for path in [
             url,
             url + "/r/1",
+            url + ".md",
+            url + "/r/1.md",
             doc["attachments"][0]["url"],
             url + "/r/2/card.png",
         ]:
@@ -311,7 +317,18 @@ def test_unlisted_permalink_preserves_history(app):
                 page = c.get(url + suffix).text
                 canonical = latest["url"] + suffix
                 assert content in page
+                assert f'type="text/markdown" href="{canonical}.md"' in page
+                source_url = url + suffix + ".md"
+                source = c.get(source_url)
+                assert source.status_code == 200
+                assert source.headers["content-type"] == "text/markdown; charset=utf-8"
+                assert source.text == content
+                head = c.head(source_url)
+                assert head.status_code == 200 and not head.content
+                assert head.headers["content-type"] == source.headers["content-type"]
                 assert f'<link rel="canonical" href="{canonical}">' in page
                 assert f'<meta property="og:url" content="{canonical}">' in page
         assert c.get("/@bob/my-study").status_code == 404
+        assert c.get("/@bob/my-study.md").status_code == 404
+        assert c.get("/@alice/my-study/r/99.md").status_code == 404
         assert c.head(latest["url"]).status_code == 200

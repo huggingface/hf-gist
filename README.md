@@ -30,6 +30,11 @@ and stay reserved after deletion. The original ID link keeps working.
 Click **Rev N** to pin either form with `/r/N`. Use the appearance icon in the
 header to choose System, Light or Dark; this preference stays in your browser.
 
+Append `.md` to a gist link to read the original Markdown (`text/markdown`)
+instead of the rendered page. For example, `/@alice/my-report.md` returns
+the latest source and `/g/ID/r/2.md` returns revision 2. Attachment references
+stay as written. These requests do not count as page views.
+
 Only the author can edit, delete or see approximate view counts. Deleting makes all revisions
 unavailable through the app. Cached files may remain for five minutes.
 

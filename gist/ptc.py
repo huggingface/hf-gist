@@ -41,7 +41,7 @@ INSTRUCTIONS = (
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _GIST_PATH = re.compile(
     rf"/(?:g/(?P<id>[a-f0-9]{{32}})|@(?P<owner>[A-Za-z0-9_-]+)/(?P<slug>{_SLUG}))"
-    r"(?:/r/(?P<pin>[1-9][0-9]{0,15}))?/?"
+    r"(?:/r/(?P<pin>[1-9][0-9]{0,15}))?(?:\.md)?/?"
 )
 
 

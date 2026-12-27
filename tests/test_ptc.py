@@ -321,6 +321,10 @@ def test_named_page_urls_and_revision_pins(client):
     assert named["url"] == BASE + "/@alice/run-42"
     assert call(client, "get", id=named["url"], user=None)["markdown"] == "Second"
     pinned = named["url"] + "/r/1"
+    assert call(client, "get", id=pinned + ".md", user=None)["markdown"] == "First"
+    assert (
+        call(client, "get", id=first["url"] + ".md", user=None)["markdown"] == "Second"
+    )
     assert call(client, "get", id=pinned + "#method", user=None)["markdown"] == "First"
     assert (
         call(client, "get", id=first["url"] + "/r/2?source=example")["markdown"]

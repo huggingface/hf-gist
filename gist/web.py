@@ -317,24 +317,31 @@ def create_app(root=None, base_url=None):
         files = {a["name"]: a["url"].removeprefix(base_url) for a in doc["attachments"]}
         return render(doc["markdown"], files)
 
+    # Register the .md routes first (inner decorator) so the suffix is not part of the ID, slug or revision.
     @app.api_route("/g/{id}", methods=["GET", "HEAD"])
+    @app.api_route("/g/{id}.md", methods=["GET", "HEAD"])
     def reader(request: Request, id: str, owner: Visitor):
         return read(request, id, owner, None)
 
     @app.api_route("/g/{id}/r/{revision}", methods=["GET", "HEAD"])
+    @app.api_route("/g/{id}/r/{revision}.md", methods=["GET", "HEAD"])
     def revision(request: Request, id: str, revision: int, owner: Visitor):
         return read(request, id, owner, revision)
 
     @app.api_route("/@{author}/{slug}", methods=["GET", "HEAD"])
+    @app.api_route("/@{author}/{slug}.md", methods=["GET", "HEAD"])
     def permalink(request: Request, author: str, slug: str, owner: Visitor):
         return read(request, store.resolve(author, slug), owner, None)
 
     @app.api_route("/@{author}/{slug}/r/{revision}", methods=["GET", "HEAD"])
+    @app.api_route("/@{author}/{slug}/r/{revision}.md", methods=["GET", "HEAD"])
     def pinned(request: Request, author: str, slug: str, revision: int, owner: Visitor):
         return read(request, store.resolve(author, slug), owner, revision)
 
     def read(request, id, owner, revision):
         doc = store.get(id, revision)
+        if request.url.path.endswith(".md"):
+            return Response(doc["markdown"], media_type="text/markdown")
         response = page(
             request,
             "reader",
