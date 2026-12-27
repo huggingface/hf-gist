@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import time
+from urllib.parse import urlsplit
 
 import httpx2 as httpx
 from authlib.integrations.starlette_client import OAuth, OAuthError
@@ -35,6 +36,7 @@ class Auth:
             session_cookie="hf_gist",
             same_site="lax",
         )
+        login_host = urlsplit(base_url).hostname if os.getenv("SPACE_ID") else None
         client_id = os.getenv("OAUTH_CLIENT_ID")
         self.hf = OAuth().register(
             name="hf",
@@ -48,9 +50,15 @@ class Auth:
         async def login(request: Request, target: str = "/"):
             if not client_id:
                 raise HTTPException(503, "HF sign-in is not configured on this host.")
+            if not re.fullmatch(r"/new|/g/[a-f0-9]{32}/edit", target):
+                target = "/"
+            # Authlib stores state in a host-only cookie. Start on the callback host.
+            if login_host and request.url.hostname != login_host:
+                query = "?target=" + target if target != "/" else ""
+                return RedirectResponse(base_url + "/login" + query)
             # Starting or failing sign-in must not log out an existing session.
             request.session.pop("target", None)
-            if re.fullmatch(r"/new|/g/[a-f0-9]{32}/edit", target):
+            if target != "/":
                 request.session["target"] = target
             try:
                 return await self.hf.authorize_redirect(

@@ -53,6 +53,62 @@ def test_login(app):
         assert client.get("/api/me").json() == {"owner": None}
 
 
+@pytest.mark.parametrize(
+    ("hosts", "space"),
+    [
+        ("team-gist.hf.space, notes.example", "https://team-gist.hf.space"),
+        (" notes.example, , team-gist.hf.space ", "https://team-gist.hf.space"),
+        (", gist.example, notes.example", "https://gist.example"),
+    ],
+)
+def test_space_login_and_public_links(tmp_path, monkeypatch, hosts, space):
+    monkeypatch.setenv("SPACE_ID", "team/gist")
+    monkeypatch.setenv("SPACE_HOST", hosts)
+    monkeypatch.setenv("SPACE_SIGNING_SECRET", "test")
+    monkeypatch.setenv("GIST_ALLOWLIST", "alice")
+    monkeypatch.setenv("OAUTH_CLIENT_ID", "test")
+    app = create_app(tmp_path)
+    hf = app.state.auth.hf
+    hf.server_metadata.update(
+        authorization_endpoint="https://huggingface.co/oauth/authorize", _loaded_at=1
+    )
+    hf.fetch_access_token = AsyncMock(return_value={"access_token": "opaque"})
+    hf.userinfo = AsyncMock(return_value={"preferred_username": "alice"})
+
+    with TestClient(app, base_url=space, follow_redirects=False) as c:
+        invalid = c.get("https://other.test/login?target=//other.test")
+        assert invalid.headers["location"] == space + "/login"
+        alias = c.get("https://notes.example/login?target=/new")
+        assert alias.headers["location"] == space + "/login?target=/new"
+        assert "set-cookie" not in alias.headers
+        login = c.get(
+            alias.headers["location"], headers={"X-Forwarded-Host": "other.test"}
+        )
+        params = parse_qs(urlsplit(login.headers["location"]).query)
+        assert params["redirect_uri"] == [space + "/login/callback"]
+        callback = c.get(
+            "/login/callback", params={"code": "sample", "state": params["state"][0]}
+        )
+        assert callback.headers["location"] == "/new"
+        assert c.get("https://notes.example/api/me").json() == {"owner": None}
+
+        doc = c.post(
+            "/api/gists",
+            headers={"X-HF-Gist": "1", "Origin": space},
+            json={"title": "Example", "markdown": "Notes", "slug": "example"},
+        ).json()
+        assert doc["url"] == space + "/@alice/example"
+        page = c.get("https://notes.example/@alice/example").text
+        assert f'<link rel="canonical" href="{space}/@alice/example">' in page
+        assert f'data-copy="{space}/@alice/example"' in page
+        assert (
+            c.post(
+                "/logout", headers={"X-HF-Gist": "1", "Origin": "https://notes.example"}
+            ).status_code
+            == 403
+        )
+
+
 def test_publish_through_browser_read_through_mcp(app, tmp_path):
     with TestClient(app, base_url=URL) as client:
         assert client.get("/").status_code == 200
@@ -231,6 +287,10 @@ def test_unlisted_permalink_preserves_history(app):
             headers=WRITE,
             json={"title": "Trial", "markdown": "Report v1"},
         ).json()
+        pinned = first["url"] + "/r/1"
+        page = c.get(pinned).text
+        assert f'<link rel="canonical" href="{pinned}">' in page
+        assert f'<meta property="og:url" content="{pinned}">' in page
         api = "/api/gists/" + first["id"]
         latest = c.patch(
             api,
@@ -239,7 +299,12 @@ def test_unlisted_permalink_preserves_history(app):
         ).json()
         assert latest["url"] == URL + "/@alice/my-study"
         c.post("/logout", headers=WRITE)
-        assert "Report v1" in c.get(latest["url"] + "/r/1").text
-        assert "Report v2" in c.get(first["url"]).text
+        for url in (first["url"], latest["url"]):
+            for suffix, content in (("/r/1", "Report v1"), ("", "Report v2")):
+                page = c.get(url + suffix).text
+                canonical = latest["url"] + suffix
+                assert content in page
+                assert f'<link rel="canonical" href="{canonical}">' in page
+                assert f'<meta property="og:url" content="{canonical}">' in page
         assert c.get("/@bob/my-study").status_code == 404
         assert c.head(latest["url"]).status_code == 200

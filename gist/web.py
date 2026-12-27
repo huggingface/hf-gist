@@ -83,12 +83,19 @@ def create_app(root=None, base_url=None):
     space = bool(os.getenv("SPACE_ID"))
     if root is None:
         root = Path("/data") if space else Path(os.getenv("GIST_ROOT", ".data"))
-    if not base_url:
-        base_url = (
-            "https://" + os.environ["SPACE_HOST"]
-            if space
-            else os.getenv("GIST_URL", "http://localhost:7860").rstrip("/")
-        )
+    if space and not base_url:
+        # Custom domains are listed alongside the registered OAuth host.
+        hosts = [
+            host.strip().lower()
+            for host in os.getenv("SPACE_HOST", "").split(",")
+            if host.strip()
+        ]
+        if not hosts:
+            raise RuntimeError("SPACE_HOST is required")
+        host = next((h for h in hosts if h.endswith(".hf.space")), hosts[0])
+        base_url = "https://" + host
+    elif not base_url:
+        base_url = os.getenv("GIST_URL", "http://localhost:7860").rstrip("/")
     if space and not root.is_dir():
         raise RuntimeError("Mount a writable private bucket at /data.")
     root.mkdir(exist_ok=True, parents=True)

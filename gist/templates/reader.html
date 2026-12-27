@@ -6,7 +6,7 @@
 {% block title %}{{ doc.title }} · {{ doc.owner }} · hf-gist{% endblock %}
 {% block metadata %}
   <meta name="robots" content="noindex">
-  <link rel="canonical" href="{{ doc.url }}">
+  <link rel="canonical" href="{{ permalink }}">
   <meta property="og:url" content="{{ permalink }}">
   <meta property="og:title" content="{{ doc.title }}">
   <meta property="og:description" content="A gist by {{ doc.owner }} on hf-gist">
