@@ -148,9 +148,10 @@ domain appears signed out and may count as a reader. MCP tools accept gist
 URLs on either configured host.
 
 **Interactive agent:** Use the canonical `.hf.space` origin with no explicit
-`Authorization` header. Native clients need dynamic client registration, S256
-PKCE and an HTTP loopback callback. The existing Space login handles HF
-identity; do not register the agent's loopback URL with HF.
+`Authorization` header. Native clients can use dynamic registration with
+either device authorization (verify the matching code) or S256 PKCE with
+an HTTP loopback callback. The existing Space login handles HF identity;
+do not register the agent's loopback URL with HF.
 
 ```bash
 fast-agent go --url https://YOUR-SPACE-HOST/mcp --ptc-search

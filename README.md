@@ -30,13 +30,33 @@ and stay reserved after deletion. The original ID link keeps working.
 Click **Rev N** to pin either form with `/r/N`. Use the appearance icon in the
 header to choose System, Light or Dark; this preference stays in your browser.
 
-Append `.md` to a gist link to read the original Markdown (`text/markdown`)
-instead of the rendered page. For example, `/@alice/my-report.md` returns
-the latest source and `/g/ID/r/2.md` returns revision 2. Attachment references
-stay as written. These requests do not count as page views.
+Only the author can edit, delete or see approximate view counts. Deleting
+makes all revisions unavailable through the app. Cached files may remain
+for five minutes.
 
-Only the author can edit, delete or see approximate view counts. Deleting makes all revisions
-unavailable through the app. Cached files may remain for five minutes.
+## Read as Markdown
+
+Append `.md` to the **path** of any shared gist link, before any `?query` or
+`#fragment`. No sign-in or MCP client is needed. Use the ordinary link for
+people and the `.md` link for a script or agent that wants the source.
+
+| Version | Rendered page | Original Markdown |
+|---|---|---|
+| Latest, by ID | `/g/ID` | `/g/ID.md` |
+| Pinned, by ID | `/g/ID/r/2` | `/g/ID/r/2.md` |
+| Latest, by name | `/@alice/my-report` | `/@alice/my-report.md` |
+| Pinned, by name | `/@alice/my-report/r/2` | `/@alice/my-report/r/2.md` |
+
+For example, replace `ID` with the ID from a shared link:
+
+```bash
+curl -fsSL 'https://evalstate-hf-gist.hf.space/g/ID.md' -o report.md
+```
+
+The response is `text/markdown; charset=utf-8` with the original body, not
+an HTML page or JSON envelope. Attachment references stay as written; the
+files aren't bundled. Markdown requests don't count as page views. The
+rendered page advertises its Markdown URL with `rel="alternate"`.
 
 ## Connect an MCP client
 
@@ -87,19 +107,38 @@ token in a URL, prompt, Markdown document or tool argument.
 ### Example client: fast-agent
 
 [fast-agent](https://github.com/evalstate/fast-agent) is a separate MCP client.
-With a build supporting step-up and device authorization, try:
+With a build that supports step-up and device authorization, connect to
+hf-gist alone or pair it with the Hugging Face Hub MCP server.
 
 ```bash
-# Start anonymously. Ask to list your gists to trigger sign-in.
-fast-agent go --url https://evalstate-hf-gist.hf.space/mcp
+# hf-gist alone: read anonymously, then sign in for owner operations.
+fast-agent --url https://evalstate-hf-gist.hf.space/mcp
 
-# Alternatively, sign in during connection.
-fast-agent go --url 'https://evalstate-hf-gist.hf.space/mcp?auth=required'
+# hf-gist + Hub: search for public material and publish a report.
+fast-agent --url 'https://evalstate-hf-gist.hf.space/mcp,https://huggingface.co/mcp?bouquet=ptc' --ptc-search
+
+# Alternatively, require sign-in to hf-gist during connection.
+fast-agent --url 'https://evalstate-hf-gist.hf.space/mcp?auth=required'
 ```
 
-In the live terminal, open the approval link or copy it with **Ctrl+Y**.
-The original request resumes after approval. To use a browser callback
-instead, prefix either command with `FAST_AGENT_MCP_DEVICE_CODE=0`.
+The second command connects to **two independent servers**. Hub tools find
+models, datasets and papers; hf-gist tools publish the report. Keep the URL
+list quoted and comma-separated, with no spaces. `--ptc-search` lets the
+agent look up tools as needed. Don't pass a shared `--auth` token: that flag
+applies to every URL.
+
+Try asking:
+
+> Find three trending papers on Hugging Face. Draft a short Markdown table
+> with a one-sentence summary and source link for each. Show me the draft
+> before publishing it to hf-gist. After I approve, return the reader link
+> and a pinned `.md` link.
+
+To test sign-in without publishing, ask “List my gists.” In the live
+terminal, open the approval link (**Ctrl+Y** copies it) or enter the short
+code on another device. Confirm that the code matches before approving.
+The original request resumes automatically. To prefer a browser callback,
+prefix the command with `FAST_AGENT_MCP_DEVICE_CODE=0`.
 
 ![fast-agent pauses a publish request and offers a code and approval link.](docs/oauth-device.png)
 
@@ -120,13 +159,13 @@ direct local uploader. Example code-mode call (client prefixes may vary):
 post = await hf_gist_create(
     title="Validation report",
     markdown="See hf://models/Qwen/Qwen4-35B-A3B and [raw data](runs.csv).",
-    attachments=[{"name": "runs.csv", "text": "run,score\\n1,0.82\\n"}],
+    attachments=[{"name": "runs.csv", "text": "run,score\n1,0.82\n"}],
 )
 print(post["url"])
 ```
 
 - `hf_gist_get` and `hf_gist_file` take a bare ID, returned `hf-gist://ID`
-  URI, or a full page URL (including a permalink or pinned version).
+  URI, or a full gist URL (including named, pinned and `.md` links).
   Use `include_markdown=False` on get to inspect files without the report body.
   `hf_gist_create` and `hf_gist_update` accept an optional `slug`. `hf_gist_list` lists only your publications.
 - `hf_gist_update` and `hf_gist_delete` require `if_revision`. Re-read on 409,
