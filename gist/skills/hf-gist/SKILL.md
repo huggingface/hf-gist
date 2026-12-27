@@ -15,16 +15,14 @@ Never ask for tokens in chat. A 403 can mean ownership or a publishing allowlist
 
 ## Publish or revise
 
-In fast-agent PTC use the function name shown by `search_tools` (often prefixed
-by the connection name). If deferred, search `hf_gist_create` or the operation
-you need. Tool results are dictionaries.
+Use the MCP tools exposed by the connection. Examples below use their
+unprefixed names and the fields of each tool's structured result.
 
 - `hf_gist_create(title=..., markdown=...)` shares a new report. Lead with the
   result; use GFM tables, fenced code, descriptive links and alt text. For
   `:::metrics`, `chart` JSON, dataset rows or report examples, load
-  `references/report.md` with the same MCP skill reader (e.g.
-  `read_mcp_skill(server=..., uri="skill://huggingface/hf-gist/SKILL.md",
-  path="references/report.md")`, using the actual connection name).
+  `references/report.md` from this skill or read the MCP resource
+  `skill://huggingface/hf-gist/references/report.md`.
 - Return the saved `url` (latest); append `/r/<revision>` for a pinned citation.
   For a named permalink, set `slug` on create or once on update
   (1–64 lowercase letters or digits, single hyphens between words).
@@ -47,8 +45,8 @@ Examples: `[Baseline](hf://models/org/model)` and a public, pinned Hub image
 
 Use exact bare filenames: `![Plot](plot.png)` or `[Data](runs.csv)`.
 Upload UTF-8 text as `{"name": "runs.csv", "text": csv_text}`; for a small
-local image, if sandbox file reads are enabled, encode and upload **in the same
-PTC call**, without printing bytes:
+local image, encode and upload it in one operation if local file access is
+available. Do not print the bytes. Python example:
 
 ```python
 import base64
@@ -63,24 +61,19 @@ print(saved["url"])
 
 Supported: PNG, JPG/JPEG, WebP, GIF, CSV, JSON, TXT, MD. Up to 20 files,
 8 MiB each and 16 MiB total per revision, including retained files. For files
-outside the sandbox's file access or read limit, review the companion `scripts/publish.py`
-via the skill reader. An MCP skill is **not** a local directory. With approval,
+outside the client's file access or read limit, review the companion resource
+`skill://huggingface/hf-gist/scripts/publish.py`. With approval,
 run a trusted local copy and use `HF_TOKEN` from the environment:
 `python3 publish.py --title "Latency" --markdown report.md --attach plot.png`.
 
 For public reads, supply an ID, `hf-gist://ID` or same-server page URL. Use
 `hf_gist_get(id=..., include_markdown=False)` for revision and attachment names
-without the report body. To show an image in fast-agent PTC, use the result
-as the **last top-level line**, not `print`, inside an `if`, or filtered:
-
-```python
-image = await hf_gist_file(id=doc["id"], revision=doc["revision"], name="plot.png")
-image
-```
-
-A pinned URL supplies the revision; otherwise the default is latest. Text files return `text`.
-In PTC code only, `as_base64=True` returns a reusable `{name, data}` upload;
-pass it directly to another tool and never print it.
+without the report body. Call `hf_gist_file` with the same `id`, `revision`
+and exact `name`. A pinned URL supplies the revision; otherwise the default
+is latest. Images arrive as MCP image content, not in the structured result.
+Preserve that content when displaying an image. Text files up to 64 KiB
+return `text`. For programmatic reuse, `as_base64=True` returns a
+`{name, data}` upload; pass it directly to another tool and never print it.
 
 `hf_gist_stats(id=...)` returns owner-only views (total and today UTC).
 `hf_gist_dataset_rows` reads small public samples. See the report reference.

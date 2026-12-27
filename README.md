@@ -30,68 +30,81 @@ and stay reserved after deletion. The original ID link keeps working.
 Click **Rev N** to pin either form with `/r/N`. Use the appearance icon in the
 header to choose System, Light or Dark; this preference stays in your browser.
 
-Only the author
-can edit, delete or see approximate view counts. Deleting makes all revisions
+Only the author can edit, delete or see approximate view counts. Deleting makes all revisions
 unavailable through the app. Cached files may remain for five minutes.
 
-## Publish from an agent
+## Connect an MCP client
 
-The standalone Streamable HTTP MCP server is at
-`https://evalstate-hf-gist.hf.space/mcp`. For a native client supporting OAuth
-with dynamic registration, S256 PKCE and a loopback callback, start with just
-the URL. With a fast-agent build supporting HTTP step-up authentication:
+hf-gist is a standalone Streamable HTTP MCP **server**. Use your preferred
+MCP client. No particular agent, model or local Python package is required.
+
+### Choose when to sign in
+
+| Client or use case | Endpoint | What happens |
+|---|---|---|
+| Public reads only | `https://evalstate-hf-gist.hf.space/mcp` | Discover tools, read a shared gist or attachment, or preview public dataset rows without signing in. |
+| Client supports step-up OAuth | `https://evalstate-hf-gist.hf.space/mcp` | Start anonymously. The first protected call returns an HTTP 401 Bearer challenge. The client signs you in and retries the call. |
+| Client only handles OAuth at startup | `https://evalstate-hf-gist.hf.space/mcp?auth=required` | Require authentication from the first request, even for discovery and public reads on this connection. |
+| Automation or no OAuth support | `https://evalstate-hf-gist.hf.space/mcp` | Supply a dedicated Hugging Face bearer token in the client's `Authorization` header. |
+
+If a protected call fails with 401 and your client doesn't offer sign-in,
+reconnect with `?auth=required`. This option requires a valid credential;
+it won't force you to repeat a login if your client already has one.
+Neither endpoint bypasses the publishing allowlist or ownership checks.
+
+### Choose how to approve access
+
+hf-gist supports two OAuth flows for native clients with dynamic registration.
+The client chooses which to use, independently of the endpoint above.
+
+- **Device code:** open the approval link, or visit the verification address
+  on another device and enter the short code. A prefilled link saves typing,
+  not verification. Check that the code matches **your own terminal** before
+  choosing **Allow**. No localhost callback is needed. Codes expire in five minutes.
+- **Browser callback:** open the sign-in link and review the local callback
+  address. After approval the browser returns to the client on the same
+  machine (authorization code with S256 PKCE).
+
+Sign in with an allowlisted Hugging Face account. Check the application and
+permissions. Reject unexpected requests. The `gist` permission includes listing
+your gists, publishing, editing, deleting and viewing metrics. An approved
+client receives an **hf-gist credential**, not your Hugging Face OAuth token.
+It lasts up to eight hours or until the Space restarts, with no refresh token.
+Use the account menu → **Disconnect agents** to revoke your grants. Signing out
+of the browser alone doesn't revoke them.
+
+For unattended access, configure `Authorization: Bearer <HF_TOKEN>` in your
+client's secret store. Unlike OAuth above, this sends a Hugging Face token to
+the server. Use a dedicated, minimally scoped token. hf-gist checks identity
+with Hub `whoami-v2` and needs no repository write permissions. Never put a
+token in a URL, prompt, Markdown document or tool argument.
+
+### Example client: fast-agent
+
+[fast-agent](https://github.com/evalstate/fast-agent) is a separate MCP client.
+With a build supporting step-up and device authorization, try:
 
 ```bash
-# Start anonymously; sign in on the first owner-only tool call.
-fast-agent go --url https://evalstate-hf-gist.hf.space/mcp --ptc-search
+# Start anonymously. Ask to list your gists to trigger sign-in.
+fast-agent go --url https://evalstate-hf-gist.hf.space/mcp
 
-# Require authentication during connection, even before public reads.
-fast-agent go --url 'https://evalstate-hf-gist.hf.space/mcp?auth=required' --ptc-search
+# Alternatively, sign in during connection.
+fast-agent go --url 'https://evalstate-hf-gist.hf.space/mcp?auth=required'
 ```
 
-Try asking it to list your gists. Follow the authorization link, sign in with
-an allowlisted HF account if prompted, and review the app and callback before
-choosing **Allow**. Only approve requests you initiated. The `gist` permission
-includes listing, publishing, editing, deleting and viewing metrics. The agent
-receives an hf-gist credential, not the HF OAuth token. Reuse is limited to
-eight hours or until server restart; the client needs a working keyring for
-reuse across processes. No refresh token is issued. Use the account menu →
-**Disconnect agents** to revoke all your hf-gist grants. Signing out of the
-browser alone does not revoke them.
+In the live terminal, open the approval link or copy it with **Ctrl+Y**.
+The original request resumes after approval. To use a browser callback
+instead, prefix either command with `FAST_AGENT_MCP_DEVICE_CODE=0`.
 
-**Signing in from another device (RFC 8628).** With a fast-agent build
-supporting device authorization, use:
+![fast-agent pauses a publish request and offers a code and approval link.](docs/oauth-device.png)
 
-```bash
-FAST_AGENT_MCP_DEVICE_CODE=1 fast-agent go --url https://evalstate-hf-gist.hf.space/mcp --ptc-search
-```
+<img src="docs/oauth-consent.png" width="340" alt="hf-gist shows the matching code, account and permissions before granting access.">
 
-Add `?auth=required` to the URL to sign in during connection. No port
-forwarding or callback paste is needed. Open the verification link on your
-phone (Ctrl+Y copies it in the live terminal). For the short URL,
-sign in and enter the code from your terminal; the complete link skips entry.
-Check that the code on the consent screen matches **your own terminal** and
-that you trust the app before choosing **Allow**. Deny unexpected requests,
-even if someone sends you a code or link. The request expires in five minutes.
+*Local demonstration with a test account. Use the URL and code from your own
+client, not the localhost address shown here.*
 
-For unattended jobs or clients without this OAuth support, configure an
-explicit HF bearer token instead. Example `fast-agent.yaml`:
+### Tools and skill
 
-```yaml
-mcp:
-  servers:
-    gist:
-      target: "https://evalstate-hf-gist.hf.space/mcp"
-      headers:
-        Authorization: "Bearer ${HF_TOKEN}"
-```
-
-Set `HF_TOKEN` in your **client** environment using a dedicated, minimally
-scoped HF token. The service only checks identity with Hub `whoami-v2`;
-it doesn't need repository write permissions. Omit the header for public reads.
-Never put tokens into prompts, Markdown or tool arguments.
-
-Run `fast-agent go --servers gist --ptc-all` with a configured model.
 The server advertises the **hf-gist** skill using Skills over MCP (SEP-2640)
 and standard MCP resources. Read `skill://huggingface/hf-gist/SKILL.md` for
 examples, the [report reference](gist/skills/hf-gist/references/report.md)

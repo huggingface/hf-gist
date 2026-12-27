@@ -153,7 +153,7 @@ async def run_cli(home, origin, port, required, device):
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(home),
-            "FAST_AGENT_MCP_DEVICE_CODE": "1" if device else "0",
+            **({} if device else {"FAST_AGENT_MCP_DEVICE_CODE": "0"}),
             "COLUMNS": "3000",
             "NO_COLOR": "1",
             "TERM": "dumb",

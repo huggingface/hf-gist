@@ -142,7 +142,6 @@ def test_modern_discovery_skill_integrity_and_resource_fallback(client):
 
     discovery = modern("server/discover")
     assert "2026-07-28" in discovery["supportedVersions"]
-    assert "read_mcp_skill" in discovery["instructions"]
     assert (
         discovery["capabilities"]["extensions"]["io.modelcontextprotocol/skills"] == {}
     )
@@ -152,6 +151,17 @@ def test_modern_discovery_skill_integrity_and_resource_fallback(client):
     uri = skill["uri"]
     assert skill == modern("skills/get", uri=uri)["skill"]
     assert uri.endswith("/hf-gist/SKILL.md")
+    assert uri in discovery["instructions"]
+    advertised = [
+        discovery["instructions"],
+        json.dumps(modern("tools/list")["tools"]),
+        modern("resources/read", uri=uri)["contents"][0]["text"],
+    ]
+    for text in advertised:
+        assert not any(
+            name in text.lower()
+            for name in ("fast-agent", "read_mcp_skill", "search_tools")
+        )
     resources = {item["uri"] for item in modern("resources/list")["resources"]}
     assert resources == {entry["uri"] for entry in skill["resources"]}
     assert any(path.endswith("/scripts/publish.py") for path in resources)

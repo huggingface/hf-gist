@@ -20,6 +20,8 @@ print(
         folder_path=root,
         allow_patterns=[
             "README.md",
+            "docs/oauth-device.png",
+            "docs/oauth-consent.png",
             "AGENTS.md",
             "Dockerfile",
             "pyproject.toml",
