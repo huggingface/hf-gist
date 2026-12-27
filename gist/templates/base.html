@@ -1,0 +1,67 @@
+{% from "icons.html" import icon %}
+{% set endpoint = base_url ~ '/mcp' %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}hf-gist · Share Markdown with one link{% endblock %}</title>
+  {% block metadata %}<meta name="description" content="Publish Markdown, charts and files from your browser or an MCP agent with your Hugging Face account.">{% endblock %}
+  <link rel="icon" href="/static/mark.svg">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/render.css">
+  <script defer src="/static/app.js"></script>
+  <script defer src="/static/render.js"></script>
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header class="mast">
+  <nav aria-label="Main">
+    <a href="/" class="brand"><img src="/static/mark.svg" alt="" width="40" height="40">hf-gist</a>
+    <button type="button" class="btn plain" data-modal="agents" aria-label="Connect an agent">
+      {{ icon('agent', 19) }}<span class="optional">For agents</span>
+    </button>
+    {% if owner %}
+    <details class="account">
+      <summary class="btn">{{ icon('down', 14) }}<span>{{ owner }}</span></summary>
+      <div>
+        <a class="btn plain" href="/">{{ icon('text', 16) }}My gists</a>
+        <a class="btn plain" href="/new">{{ icon('plus', 16) }}New gist</a>
+        <button class="btn plain" id="logout">{{ icon('logout', 16) }}Sign out</button>
+      </div>
+    </details>
+    {% else %}
+    <a class="btn" href="/login">Sign in {{ icon('arrow', 16) }}</a>
+    {% endif %}
+  </nav>
+</header>
+{% block content %}{% endblock %}
+<dialog id="agents" aria-labelledby="agent-title" class="sheet">
+  <button class="btn plain close" aria-label="Close" data-close>{{ icon('x', 20) }}</button>
+  <div class="badge">{{ icon('agent', 26) }}</div>
+  <h2 id="agent-title">Connect your agent</h2>
+  <p>Add this URL to your MCP client as a <strong>Streamable HTTP</strong> server:</p>
+  <div class="copybox"><code>{{ endpoint }}</code><button class="btn plain" aria-label="Copy MCP URL" data-copy="{{ endpoint }}">{{ icon('copy') }}</button></div>
+  <p>Anyone can read a public gist. Publishing is invite-only. Set the <code>Authorization</code> header to <code>Bearer &lt;HF_TOKEN&gt;</code> with a <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">fine-grained Hugging Face token</a>. No extra permissions needed.</p>
+  <p>Ask your agent to use the <strong>hf-gist</strong> skill to publish a report and return its link.</p>
+  <p class="fine">Keep tokens in your client’s secret store, never in a prompt or gist.</p>
+</dialog>
+<dialog class="sheet" id="copy-manually" aria-labelledby="copy-title">
+  <button class="btn plain close" aria-label="Close" data-close>{{ icon('x') }}</button>
+  <h2 id="copy-title">Copy link</h2>
+  <input aria-label="Link" readonly>
+</dialog>
+<dialog id="viewer" aria-label="Image viewer">
+  <div id="viewer-controls">
+    <button aria-label="Zoom out" data-scale="-1">{{ icon('minus', 22) }}</button>
+    <button aria-label="Fit image" data-scale="0">Fit</button>
+    <button aria-label="Zoom in" data-scale="1">{{ icon('plus', 22) }}</button>
+    <button aria-label="Close image" data-close>{{ icon('x', 24) }}</button>
+  </div>
+  <div id="viewer-scroll"><img alt=""></div>
+  <div id="viewer-caption"></div>
+</dialog>
+<div id="notice" role="status"></div>
+</body>
+</html>

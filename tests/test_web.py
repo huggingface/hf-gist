@@ -1,0 +1,182 @@
+"""End-to-end through ASGI. Mock only the remote OAuth exchange."""
+
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gist.web import create_app
+
+URL = "https://testserver"
+WRITE = {"X-HF-Gist": "1", "Origin": URL}
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIST_ALLOWLIST", "alice, bob")
+    monkeypatch.setenv("OAUTH_CLIENT_ID", "test")
+    return create_app(tmp_path, URL)
+
+
+def sign_in(client, username="alice"):
+    hf = client.app.state.auth.hf
+    hf.authorize_access_token = AsyncMock(return_value={"access_token": "opaque"})
+    hf.userinfo = AsyncMock(return_value={"preferred_username": username})
+    return client.get("/login/callback?code=sample", follow_redirects=False)
+
+
+def test_login(app):
+    auth = app.state.auth
+    auth.hf.server_metadata.update(
+        authorization_endpoint="https://huggingface.co/oauth/authorize", _loaded_at=1
+    )
+    with TestClient(app, base_url=URL) as client:
+        login = client.get("/login", follow_redirects=False)
+        params = parse_qs(urlsplit(login.headers["location"]).query)
+        assert params["redirect_uri"] == [URL + "/login/callback"]
+        assert params["code_challenge_method"] == ["S256"]
+        assert params["scope"] == ["openid profile"]
+        assert client.get("/login/callback?code=bad&state=invalid").status_code == 401
+        assert sign_in(client, "mallory").status_code == 403
+        assert client.get("/api/me").json() == {"owner": None}
+        assert sign_in(client).status_code == 303
+        assert client.get("/api/me").json() == {"owner": "alice"}
+        assert (
+            client.post(
+                "/logout", headers={"Origin": "https://example.org", "X-HF-Gist": "1"}
+            ).status_code
+            == 403
+        )
+        assert client.post("/logout").status_code == 403
+        assert client.post("/logout", headers=WRITE).status_code == 200
+        assert client.get("/api/me").json() == {"owner": None}
+
+
+def test_publish_through_browser_read_through_mcp(app, tmp_path):
+    with TestClient(app, base_url=URL) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/api/gists").status_code == 401
+        sign_in(client)
+        assert client.get("/new").status_code == 200
+        data = {
+            "title": "<title>",
+            "markdown": "## Trial\n\n[CSV](test.csv)\n<script>hi()</script>",
+            "attachments": [{"name": "test.csv", "data": "YQo="}],
+        }
+        assert client.post("/api/gists", json=data).status_code == 403
+        res = client.post("/api/gists", json=data, headers=WRITE)
+        assert res.status_code == 201, res.text
+        doc = res.json()
+        api = "/api/gists/" + doc["id"]
+        url = doc["url"]
+        assert client.get(url + "/edit").status_code == 200
+        assert doc["id"] in client.get("/").text
+        update = {"ifRevision": 1, "title": "A second draft"}
+        assert client.patch(api, json=update, headers=WRITE).json()["revision"] == 2
+        assert client.patch(api, json=update, headers=WRITE).status_code == 409
+        assert client.get(url).status_code == 200
+        assert client.post("/logout", headers=WRITE).is_success
+        assert client.get(api + "/stats").status_code == 401
+        assert client.get(url + "/edit", follow_redirects=False).status_code == 307
+        assert client.get(doc["attachments"][0]["url"]).content == b"a\n"
+        anon = client.get(url)
+        assert anon.status_code == 200 and "A second draft" in anon.text
+        assert "<script>hi()" not in anon.text
+        assert "noindex" in anon.headers["x-robots-tag"]
+        assert doc["id"] + "/r/2/card.png" in anon.text
+        assert client.get(url + "/r/2/card.png").headers["content-type"] == "image/png"
+        assert (
+            "&lt;title&gt;"
+            in client.get(url + "/r/1", headers={"user-agent": "Slackbot"}).text
+        )
+
+        def mcp(name):
+            return client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "hf_gist_" + name,
+                        "arguments": {"id": doc["uri"]},
+                    },
+                },
+            ).json()["result"]
+
+        assert mcp("get")["structuredContent"]["markdown"] == data["markdown"]
+        sign_in(client, "bob")
+        assert client.get(api + "/stats").status_code == 403
+        assert client.get(url + "/edit").status_code == 403
+        assert client.get("/api/gists").json() == {"items": []}
+        assert (
+            client.patch(
+                api, json={"ifRevision": 2, "title": "x"}, headers=WRITE
+            ).status_code
+            == 403
+        )
+        sign_in(client)
+        assert mcp("stats")["isError"]  # no cookie auth via MCP
+        assert client.get(api + "/stats").json() == {"views": 1, "today": 1}
+    with TestClient(create_app(tmp_path, URL), base_url=URL) as client:
+        sign_in(client)
+        assert client.get(api + "/stats").json()["views"] == 1
+        assert client.get(api).json()["revision"] == 2
+        assert client.request(
+            "DELETE", api, json={"ifRevision": 2}, headers=WRITE
+        ).is_success
+        for path in [
+            url,
+            url + "/r/1",
+            doc["attachments"][0]["url"],
+            url + "/r/2/card.png",
+        ]:
+            assert client.get(path).status_code == 404
+
+
+def test_static_assets(app):
+    import re
+
+    with TestClient(app, base_url=URL) as client:
+        sign_in(client)
+        for url in ("/", "/new"):
+            page = client.get(url).text
+            for asset in re.findall(r'(?:src|href)="(/static/[^"]+)"', page):
+                assert client.get(asset).is_success, asset
+
+
+async def test_hub_metadata(monkeypatch):
+    import httpx
+    from fastapi import HTTPException
+
+    from gist.hub import Hub
+
+    fetched = []
+
+    async def load(client, url, **kwargs):
+        fetched.append(url)
+        assert "authorization" not in client.headers
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={
+                "private": url.endswith("private"),
+                "description": "Run artifacts",
+                "totalFiles": 4,
+                "size": 12300,
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", load)
+    hub = Hub()
+    data = await hub.load("bucket", "owner/results")
+    assert data["fields"]["Files"] == "4" and data["description"] == "Run artifacts"
+    assert await hub.load("bucket", "owner/results") == data
+    assert fetched == ["https://huggingface.co/api/buckets/owner/results"]
+    with pytest.raises(HTTPException) as err:
+        await hub.load("bucket", "owner/private")
+    assert err.value.status_code == 404
+    with pytest.raises(HTTPException) as err:
+        await hub.load("model", "../foo")
+    assert err.value.status_code == 400

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Error {{ status }} · hf-gist{% endblock %}
+{% block content %}
+<main class="wrap empty">
+  <img src="/static/mark.svg" alt="" width="64" height="64">
+  <h1>{{ status }}</h1>
+  <p>{{ detail }}</p>
+  <a class="btn" href="/">Back home {{ icon('arrow', 16) }}</a>
+</main>
+{% endblock %}

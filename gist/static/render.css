@@ -1,0 +1,309 @@
+/* Reader and live preview share the same content styles. */
+.prose {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  --wash: color-mix(in srgb, var(--ink) 4%, var(--panel));
+}
+.prose :is(h1,h2,h3,h4,h5,h6) {
+  margin: 1.75em 0 .55em;
+  line-height: 1.25;
+  font-weight: 690;
+  letter-spacing: -.028em;
+  text-wrap: pretty;
+  scroll-margin-top: 5rem;
+}
+.prose h1 {font-size: 1.85em}
+.prose h2 {font-size: 1.48em}
+.prose h3 {font-size: 1.21em}
+.prose h4 {font-size: 1.06em}
+.prose :is(h5,h6) {font-size: 1em}
+.prose h6 {color: var(--muted)}
+.prose p {margin: 1em 0}
+.prose hr {margin: 2.25em 0; border: none; border-top: 1px solid var(--line)}
+.prose a[href] {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: .17em;
+  text-decoration-thickness: 1px;
+}
+.prose a[href]:hover {text-decoration-color: currentColor}
+.prose a.header-anchor {
+  font-size: .8em;
+  font-weight: 500;
+  text-decoration: none;
+  opacity: 0;
+}
+.prose :hover > .header-anchor, .prose a.header-anchor:focus {opacity: 1}
+.prose img {
+  display: block;
+  margin: 1.4em auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: .7rem;
+}
+.prose :is(ul,ol) {padding-left: 1.55em; margin-block: 1em}
+.prose li {margin-block: .35em; padding-left: .15em}
+.prose li::marker {color: var(--muted); font-variant-numeric: tabular-nums}
+.prose li :is(ul,ol) {margin-block: .45em}
+.prose li.task-list-item {list-style: none}
+.prose .task-list-item-checkbox {margin: 0 .35em 0 -1.5em; accent-color: var(--accent)}
+.prose .footnotes {color: var(--muted); font-size: .87em}
+.prose .footnote-ref {font-size: .72em; line-height: 0}
+.prose :is(.footnote-ref,.footnote-item) {scroll-margin-top: 5rem}
+.prose :is(.footnote-ref a,.footnote-backref) {text-decoration: none}
+.prose blockquote {
+  margin: 1.5em 0;
+  padding: .15em 0 .15em 1.1em;
+  border-left: .22em solid var(--yellow);
+  color: color-mix(in srgb, var(--ink) 80%, var(--muted));
+}
+.prose .markdown-alert {
+  --tint: var(--accent);
+  margin-block: 1.4em;
+  padding: .95em 1.15em;
+  background: color-mix(in srgb, var(--tint) 5%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--tint) 22%, var(--line));
+  border-radius: .8rem;
+  font-size: .95em;
+}
+.prose .markdown-alert-title {font-weight: 680; color: var(--tint); margin-bottom: .3em}
+.prose .markdown-alert-title + p {margin-top: .3em}
+.prose .markdown-alert-tip {--tint: var(--green)}
+.prose .markdown-alert-warning {--tint: light-dark(#965411, #f7c55a)}
+.prose .markdown-alert-caution {--tint: var(--red)}
+.prose .markdown-alert-important {--tint: light-dark(#7349bd, #cdadff)}
+.prose > :first-child, .prose :is(blockquote,.markdown-alert) > :first-child {margin-top: 0}
+.prose > :last-child, .prose :is(blockquote,.markdown-alert) > :last-child {margin-bottom: 0}
+
+/* Let wide datasets pan independently of the page. */
+.prose :is(.table-scroll,.code-block,.chart) {
+  margin: 1.5rem 0;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--panel);
+  overflow: hidden;
+}
+.prose :is(.table-scroll,pre,.line-scroll) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.prose table {
+  width: 100%;
+  border-spacing: 0;
+  line-height: 1.5;
+  font-size: .87em;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  overflow-wrap: normal;
+}
+.prose :is(td,th) {
+  padding: .72em 1em;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  min-width: 6ch;
+  max-width: 28rem;
+  overflow-wrap: break-word;
+}
+.prose th {font-weight: 630}
+.prose thead th {background: var(--wash); vertical-align: bottom}
+.prose tbody tr:last-child > * {border-bottom: 0}
+.prose tbody tr:hover {background: var(--wash)}
+.prose table :is(p,ul,ol) {margin-block: 0}
+.prose :not(pre) > code {
+  background: var(--wash);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  padding: .09em .33em;
+  border-radius: .33em;
+  font: .88em/1.45 var(--mono);
+  letter-spacing: -.025em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.prose pre {
+  margin: 0;
+  padding: 1.05em 1.25em;
+  font: .835em/1.65 var(--mono);
+  tab-size: 4;
+}
+.prose pre code {font: inherit}
+.prose .code-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--wash);
+  border-bottom: 1px solid var(--line);
+  padding-left: 1rem;
+  font: .79rem var(--mono);
+  color: var(--muted);
+}
+.prose .copy-code, .prose .hub-info, .hub-card button {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.prose .copy-code {padding: .65em 1.2em; font: 560 .81rem var(--sans)}
+.prose .copy-code:hover {color: var(--accent)}
+.prose pre :is(.c,.c1,.cm,.ch,.cp) {color: var(--muted); font-style: italic}
+.prose pre :is(.nf,.nb,.nc,.nn,.nt,.na,.mi,.mf) {color: var(--accent)}
+.prose pre :is(.s,.s1,.s2,.sb,.sa,.se,.sd,.si,.sc,.gi,.dl) {color: var(--green)}
+.prose pre :is(.k,.kn,.kd,.kc,.kt,.kr,.ow,.o,.gd) {color: light-dark(#91428c,#eca9e5)}
+
+/* Small multiples: retain three columns for short stat labels on phones. */
+.prose .metrics {
+  margin: 1.55em 0;
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  font-variant-numeric: tabular-nums;
+}
+.prose .metrics > div {
+  min-width: 0;
+  flex: 1 1 4.7rem;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--panel);
+  padding: clamp(.65rem,2.5vw,1.12rem);
+}
+.prose .metrics dt {flex-grow: 1; font-size: .8em; font-weight: 520; line-height: 1.35; color: var(--muted)}
+.prose .metrics dd {
+  margin: .22em 0 0;
+  font-size: clamp(1.2rem,5vw,1.85rem);
+  letter-spacing: -.035em;
+  font-weight: 680;
+  line-height: 1.28;
+}
+.prose .metrics dd span {
+  display: block;
+  margin-top: .3rem;
+  letter-spacing: 0;
+  color: var(--muted);
+  font: 560 .8rem/1.4 var(--sans);
+}
+@container (max-width: 20rem) {
+  .prose .metrics > div {padding-inline: .42rem}
+  .prose .metrics dt {flex-grow: 1; font-size: .74rem}
+  .prose .metrics dd span {font-size: .74rem}
+}
+.prose .metrics span.up {color: var(--green)}
+.prose .metrics span.down {color: var(--red)}
+
+.prose .chart {
+  padding: clamp(.8rem,3vw,1.3rem);
+  container-type: inline-size;
+  font-size: .87em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.prose .series-0 {--series: light-dark(#356be5,#7ba5ff)}
+.prose .series-1 {--series: light-dark(#0c9380,#51d5b4)}
+.prose .series-2 {--series: light-dark(#d57217,#fcac62)}
+.prose .series-3 {--series: light-dark(#9252c7,#c69af4)}
+.prose .series-4 {--series: light-dark(#d34d65,#ff8ba3)}
+.prose .series-5 {--series: light-dark(#948218,#d6d169)}
+.prose .chart figcaption {font-weight: 670; letter-spacing: -.02em; font-size: 1.14em}
+.prose .chart-key {
+  display: flex;
+  gap: .4em 1.25em;
+  flex-wrap: wrap;
+  font-size: .92em;
+  color: var(--muted);
+  margin: .45em 0 1.2em;
+}
+.prose .chart-key span {display: flex; align-items: center; gap: .5em}
+.prose .chart-key span::before {
+  content: "";
+  width: .73em;
+  height: .73em;
+  flex-shrink: 0;
+  background: var(--series);
+  border-radius: .21em;
+}
+.prose .bar-group {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: .3em .85em;
+  align-items: center;
+}
+.prose .bar-group + .bar-group {margin-top: 1em}
+.prose .bar-group strong {font-weight: 560}
+.prose .bar-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(5ch,15%);
+  gap: .8em;
+  align-items: center;
+  font-size: .93em;
+}
+.prose .bar-row span {text-align: right}
+.prose .bar-row svg {border-radius: .21rem; background: var(--wash); fill: var(--series)}
+@container (min-width: 26rem) {
+  .prose .bar-group {grid-template-columns: 23% minmax(0,1fr)}
+  .prose .bar-group strong {grid-row: 1 / span 6}
+  .prose .bar-row {grid-column: 2}
+  .prose .bar-group {row-gap: 0}
+  .prose .bar-row + .bar-row {margin-top: .3em}
+}
+.prose .chart-lines {display: flex; gap: .65em; font: 12px var(--sans)}
+.prose .chart-lines > svg {flex: none}
+.prose .line-scroll {flex: 1}
+.prose .line-scroll > svg {min-width: 100%; display: block}
+.prose .chart-lines text {fill: var(--muted)}
+.prose .chart-lines line {stroke: var(--line)}
+.prose .chart-lines polyline {fill: none; stroke: var(--series); stroke-width: 2.5; stroke-linejoin: round}
+.prose .chart-lines circle {fill: var(--series); stroke: var(--panel); stroke-width: 1.5}
+.prose .chart details {margin-top: .85em}
+.prose .chart summary {cursor: pointer; color: var(--accent); font-size: .9em; font-weight: 540}
+.prose .chart .table-scroll {margin-block: .7em 0}
+
+/* Hugging Face metadata popover, mounted outside preview overflow containers. */
+.prose .hub-info {
+  margin-inline: .15em .05em;
+  padding: 0 .18em;
+  font-size: 1em;
+  line-height: 1.45;
+  border-radius: .42em;
+  vertical-align: baseline;
+}
+.prose .hub-info::before, .hub-card > span::before {
+  display: inline-block;
+  content: "";
+  width: 1.17em;
+  height: 1.17em;
+  vertical-align: -.22em;
+  background: url("/static/face.svg") center / contain no-repeat;
+}
+.hub-card > span::before {margin-right: .42em}
+.prose .hub-info:is(:hover,[aria-expanded=true]) {background: color-mix(in srgb, var(--yellow) 22%, transparent)}
+.hub-card {
+  position: fixed;
+  z-index: 100;
+  width: min(21rem,100vw - 24px);
+  max-height: min(26rem,80dvh);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  padding: 1rem;
+  background: var(--panel);
+  box-shadow: 0 8px 36px #09153022, 0 2px 6px #09153008;
+  font: .88rem/1.5 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.hub-card strong {display: block; font-size: 1.05rem; letter-spacing: -.02em; margin: .33rem 0}
+.hub-card > span {color: var(--muted); font-size: .79rem; text-transform: capitalize; font-weight: 580}
+.hub-card button {float: right; padding: .35em .55em; margin: -.55em -.5em; font-size: 1.25rem}
+.hub-card p {margin: .5em 0 .8em; color: var(--muted)}
+.hub-card dl {padding-top: .7rem; border-top: 1px solid var(--line); font-size: .82rem}
+.hub-card dl div {display: flex; justify-content: space-between; gap: .7rem; margin-top: .15rem}
+.hub-card dt {color: var(--muted)}
+.hub-card dd {margin: 0; font-weight: 580; text-align: right}
+.hub-card a {display: block; margin-top: .65rem; font-weight: 570; color: var(--accent)}
+
+.prose .disclosure {margin: 1.3em 0; border-block: 1px solid var(--line)}
+.prose .disclosure > summary {padding: .8rem 0; cursor: pointer; font-weight: 620; color: var(--accent)}

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit gist' if doc else 'New gist' }} · hf-gist{% endblock %}
+{% block head %}<script defer src="/static/editor.js"></script>{% endblock %}
+{% block content %}
+<main class="wrap composer">
+  <form id="editor" data-id="{{ doc.id if doc else '' }}" data-revision="{{ doc.revision if doc else 0 }}">
+    <div class="editor-head">
+      <h1>{{ 'Edit gist' if doc else 'New gist' }}</h1>
+      {% if doc %}<span>Revision {{ doc.revision }}</span>{% endif %}
+    </div>
+    <textarea id="title" aria-label="Title" required rows="1" placeholder="Gist title" autocomplete="off">{{ doc.title if doc else '' }}</textarea>
+    <div class="notebook">
+      <div class="paper-bar">
+        <div class="switch" role="group" aria-label="Editor mode">
+          <button type="button" data-panel="write" aria-pressed="true">Write</button>
+          <button type="button" data-panel="preview" aria-pressed="false">Preview</button>
+        </div>
+        <div class="tools">
+          <button type="button" class="btn plain" id="metrics" aria-label="Insert metrics" title="Insert metrics">{{ icon('text', 16) }}<span class="optional">Metrics</span></button>
+          <button type="button" class="btn plain" id="chart" aria-label="Insert chart" title="Insert chart">{{ icon('chart', 17) }}<span class="optional">Chart</span></button>
+          <button type="button" class="btn plain" id="attach" aria-label="Attach files" title="Attach files">{{ icon('attach', 17) }}<span class="optional">Attach</span></button>
+          <input type="file" id="files" accept=".png,.jpg,.jpeg,.gif,.webp,.md,.json,.csv,.txt" multiple hidden>
+        </div>
+      </div>
+      <div id="write">
+        <textarea id="markdown" aria-label="Markdown" spellcheck="true" placeholder="Write Markdown, paste an image or drop files here…" autocapitalize="sentences">
+{{ doc.markdown if doc else '' }}</textarea>
+      </div>
+      <div class="prose" id="preview" aria-label="Preview" hidden></div>
+    </div>
+    <div id="attachments">
+      {% if doc %}{% for file in doc.attachments %}
+      <div data-url="{{ file.url }}" data-mime="{{ file.mime }}" data-size="{{ file.size }}" data-name="{{ file.name }}"></div>
+      {% endfor %}{% endif %}
+    </div>
+    <template id="attachment">
+      <div class="file">
+        <span class="filename"></span>
+        <span class="size"></span>
+        <button type="button" class="btn plain insert">Insert</button>
+        <button type="button" class="btn plain danger remove">{{ icon('x') }}</button>
+      </div>
+    </template>
+    <div class="error" role="alert" id="error"></div>
+    <div class="bar endbar">
+      <p class="fine">Anyone with the link can read this gist, including previous revisions.</p>
+      <div class="tools">
+        <a class="btn plain" href="{{ '/g/' ~ doc.id if doc else '/' }}">Cancel</a>
+        <button type="submit" class="btn solid" id="publish">{{ 'Save changes' if doc else 'Publish gist' }} {{ icon('arrow', 16) }}</button>
+      </div>
+    </div>
+  </form>
+</main>
+{% endblock %}

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% set path = '/g/' ~ doc.id %}
+{% set revision_path = path ~ '/r/' ~ doc.revision %}
+{% set permalink = base_url ~ (revision_path if historical else path) %}
+{% block title %}{{ doc.title }} · {{ doc.owner }} · hf-gist{% endblock %}
+{% block metadata %}
+  <meta name="robots" content="noindex">
+  <link rel="canonical" href="{{ base_url ~ path }}">
+  <meta property="og:url" content="{{ permalink }}">
+  <meta property="og:title" content="{{ doc.title }}">
+  <meta property="og:description" content="A gist by {{ doc.owner }} on hf-gist">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="{{ base_url ~ revision_path }}/card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{{ doc.title }} by {{ doc.owner }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ doc.title }}">
+  <meta name="twitter:image" content="{{ base_url ~ revision_path }}/card.png">
+{% endblock %}
+{% block content %}
+<main class="wrap reader">
+  {% if historical %}
+  <aside class="history">
+    {{ icon('revision') }}Viewing revision {{ doc.revision }}
+    <nav aria-label="Revisions">
+      {% if doc.revision > 1 %}
+      <a href="{{ path }}/r/{{ doc.revision - 1 }}" rel="prev">Previous</a>
+      {% endif %}
+      {% if latest_revision and doc.revision < latest_revision %}
+      <a href="{{ path }}/r/{{ doc.revision + 1 }}" rel="next">Next</a>
+      {% endif %}
+      <a class="inline" href="{{ path }}">Go to latest {{ icon('arrow', 15) }}</a>
+    </nav>
+  </aside>
+  {% endif %}
+  <article>
+    <header>
+      <h1>{{ doc.title }}</h1>
+      <div class="bar">
+        <div class="byline">
+          <a class="inline author" href="https://huggingface.co/{{ doc.owner }}" rel="noreferrer"><span>{{ doc.owner[:1]|upper }}</span>{{ doc.owner }}</a>
+          <time datetime="{{ doc.updatedAt }}">{{ doc.updatedAt[:10] }}</time>
+          <a href="{{ revision_path }}" title="Permalink to revision {{ doc.revision }}">Rev {{ doc.revision }}</a>
+          {% if views is not none %}<span>{{ icon('eye', 16) }}{{ views }} {{ 'view' if views == 1 else 'views' }}</span>{% endif %}
+        </div>
+        <div class="tools">
+          {% if owner == doc.owner and not historical %}
+          <a class="btn plain" href="{{ path }}/edit">{{ icon('pencil', 16) }}Edit</a>
+          {% endif %}
+          <button class="btn" data-copy="{{ permalink }}">{{ icon('link', 16) }}Copy link</button>
+        </div>
+      </div>
+    </header>
+    <div class="prose">{{ html|safe }}</div>
+    {% if doc.attachments %}
+    <footer class="files">
+      <h2>Attachments</h2>
+      {% for file in doc.attachments %}
+      <div class="file">
+        <a class="inline" href="{{ file.url }}" download="{{ file.name }}">{{ icon('attach', 16) }}{{ file.name }}</a>
+        <span>{{ file.size|filesizeformat }}</span>
+      </div>
+      {% endfor %}
+    </footer>
+    {% endif %}
+  </article>
+</main>
+{% endblock %}

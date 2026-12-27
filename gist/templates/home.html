@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{% if owner %}My gists · hf-gist{% else %}{{ super() }}{% endif %}{% endblock %}
+{% block content %}
+{% if not owner %}
+<main class="landing">
+  <section class="intro">
+    <h1>Markdown in.<br>One <em>link</em> out.</h1>
+    <p>Share experiment notes, charts and files in a public gist. Write in your browser or publish straight from your agent.</p>
+    <a class="btn solid login" href="/login"><img src="/static/face.svg" width="25" height="25" alt="">Sign in with Hugging Face</a>
+    <div class="invites">Publishing is invite-only.</div>
+    <div class="connect">
+      <button class="inline" data-modal="agents">{{ icon('agent', 19) }}Connect via MCP {{ icon('arrow', 15) }}</button>
+      <div class="copybox"><code>{{ endpoint }}</code><button class="btn plain" aria-label="Copy MCP endpoint" data-copy="{{ endpoint }}">{{ icon('copy', 17) }}</button></div>
+    </div>
+  </section>
+  <section class="sample" aria-label="Interactive example">
+    <div class="paper">
+      <div class="paper-bar">
+        <span class="example-label">{{ icon('text', 16) }}Example<span class="optional"> gist</span></span>
+        <div class="switch" role="group" aria-label="Example format">
+          <button aria-pressed="true" data-panel="result">Preview</button>
+          <button aria-pressed="false" data-panel="source">Markdown</button>
+        </div>
+      </div>
+      <article class="sample-body" id="result">
+        <h2>Batch size experiment</h2>
+        <div class="prose">{{ example_html|safe }}</div>
+      </article>
+      {% set example %}{% include "example.md" %}{% endset %}
+      <pre id="source" hidden><code>{{ example|forceescape }}</code></pre>
+    </div>
+  </section>
+</main>
+{% else %}
+<main class="library wrap">
+  <div class="bar">
+    <h1>My gists</h1>
+    <a class="btn solid" href="/new">{{ icon('plus') }}New gist</a>
+  </div>
+  {% if items %}
+  {% if items|length > 5 %}
+  <label class="filter">{{ icon('search') }}<input id="filter" type="search" aria-label="Search gists" placeholder="Search by title"></label>
+  <p id="no-results" hidden>No matching gists.</p>
+  {% endif %}
+  <ul class="gist-list">
+    {% for item in items %}
+    <li>
+      <div class="summary">
+        <a class="gist-title" href="/g/{{ item.id }}">{{ item.title }}</a>
+        <div class="byline">
+          <time datetime="{{ item.updatedAt }}">{{ item.updatedAt[:10] }}</time>
+          <span>Rev {{ item.revision }}</span>
+          <span>{{ icon('eye', 16) }}{{ item.views }} {{ 'view' if item.views == 1 else 'views' }}</span>
+        </div>
+      </div>
+      <div class="tools">
+        <button class="btn plain" aria-label="Copy link" title="Copy link" data-copy="{{ item.url }}">{{ icon('link') }}</button>
+        <a class="btn plain" href="/g/{{ item.id }}/edit" aria-label="Edit gist" title="Edit gist">{{ icon('pencil') }}</a>
+        <button class="btn plain danger" data-delete="{{ item.id }}" data-revision="{{ item.revision }}" aria-label="Delete gist" title="Delete gist">{{ icon('trash') }}</button>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <dialog class="sheet" id="delete" aria-labelledby="delete-heading">
+    <h2 id="delete-heading">Delete gist?</h2>
+    <p>This permanently deletes <strong id="delete-name"></strong>, including all revisions and files.</p>
+    <p class="error" role="alert"></p>
+    <div class="tools">
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn destructive" id="confirm-delete">Delete gist</button>
+    </div>
+  </dialog>
+  {% else %}
+  <section class="empty">
+    <img src="/static/mark.svg" width="68" height="68" alt="">
+    <h2>Start your first gist</h2>
+    <p>Write Markdown, add a chart or drop in a file.<br>Publish to get a link you can share.</p>
+    <a href="/new" class="btn">{{ icon('pencil', 16) }}Open editor</a>
+    <button class="btn plain" data-modal="agents">{{ icon('agent', 18) }}Connect an agent</button>
+  </section>
+  {% endif %}
+</main>
+{% endif %}
+{% endblock %}
