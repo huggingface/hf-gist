@@ -326,6 +326,92 @@ def test_hf_images_lazily_load_and_tables_stay_within_mobile_reader(
     page.close()
 
 
+def test_visibility_editor_and_revision_labels(site, chrome_browser):
+    page = chrome_browser.new_page(viewport={"width": 320, "height": 760})
+    page.set_default_timeout(5000)
+    new_editor(page, site, "Project notes", "First draft")
+    expect(page.get_by_role("radio", name="Public")).to_be_checked()
+    orgs = page.get_by_role("textbox", name="Hugging Face organizations")
+    expect(orgs).not_to_be_visible()
+    members = page.get_by_role("radio", name="Organization members")
+    members.check()
+    expect(orgs).to_be_enabled()
+    page.click("#publish")
+    expect(orgs).to_be_focused()
+    orgs.fill("Team,  Research-Lab, ")
+    fits(page)
+    link = publish_gist(page, site)
+    badge = "Organization members: team, research-lab"
+    expect(page.locator("article .visibility")).to_have_text(badge)
+    fits(page)
+    page.goto(site)
+    expect(page.locator(".gist-list .visibility")).to_have_text(badge)
+    page.get_by_role("link", name="Edit gist").click()
+    expect(members).to_be_checked()
+    expect(orgs).to_have_value("team, research-lab")
+    page.fill("#title", "Second draft")
+    with page.expect_request(lambda r: r.method == "PATCH") as update:
+        assert publish_gist(page, site) == link
+    assert {"visibility", "organizations"}.isdisjoint(update.value.post_data_json)
+    expect(page.locator("article .visibility")).to_have_text(badge)
+
+    edit = page.get_by_role("link", name="Edit", exact=True)
+    edit.click()
+    orgs.fill("team")
+    assert publish_gist(page, site) == link
+    expect(page.locator("article .visibility")).to_have_text(
+        "Organization members: team"
+    )
+    edit.click()
+    page.get_by_role("radio", name="Signed-in users").check()
+    expect(orgs).not_to_be_visible()
+    assert publish_gist(page, site) == link
+    page.goto(link + "/r/1")
+    expect(page.locator("article .visibility")).to_have_text("Signed-in users")
+    page.goto(link)
+    edit.click()
+    page.get_by_role("radio", name="Public").check()
+    assert publish_gist(page, site) == link
+    page.goto(link + "/r/1")
+    expect(page.locator("article .visibility")).to_have_text("Public")
+    page.close()
+
+
+def test_signed_in_reader_without_publishing_access(site, userinfo, chrome_browser):
+    page = chrome_browser.new_page(viewport={"width": 360, "height": 780})
+    page.set_default_timeout(5000)
+    new_editor(page, site, "Team report", "Experiment details")
+    page.get_by_role("radio", name="Organization members").check()
+    page.fill("#organizations", "team")
+    link = publish_gist(page, site)
+
+    page.context.clear_cookies()
+    userinfo.return_value = {"preferred_username": "mallory", "groups": ["other"]}
+    page.goto(site + "/login/callback?code=test")
+    expect(page.locator(".account summary")).to_have_text("mallory")
+    expect(page.locator('a[href="/login"], a[href="/new"]')).to_have_count(0)
+    expect(page.locator("main")).to_contain_text("Publishing is invite-only")
+    fits(page)
+    assert page.goto(link).status == 403
+    expect(page.locator("body")).not_to_contain_text("Experiment details")
+    expect(page.locator("article")).to_have_count(0)
+
+    userinfo.return_value = {"preferred_username": "bob", "groups": ["team"]}
+    page.goto(site + "/login/callback?code=test")
+    page.goto(link)
+    expect(page.locator("article")).to_contain_text("Experiment details")
+    expect(page.locator("article a[href$='/edit']")).to_have_count(0)
+    page.click(".account summary")
+    page.get_by_role("button", name="Disconnect agents").click()
+    expect(page.locator("#disconnect")).to_contain_text("bob")
+    page.click("#confirm-disconnect")
+    expect(page.locator("#disconnect")).not_to_be_visible()
+    page.click(".account summary")
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.locator('main a[href="/login"]')).to_be_visible()
+    page.close()
+
+
 def test_permanent_optional_permalink_in_editor(site, chrome_browser):
     page = chrome_browser.new_page(viewport={"width": 320, "height": 760})
     page.set_default_timeout(5000)

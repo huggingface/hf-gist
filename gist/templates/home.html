@@ -4,9 +4,14 @@
 {% if not owner %}
 <main class="landing">
   <section class="intro">
+    {% if viewer %}
+    <h1>Open a<br>shared <em>gist.</em></h1>
+    <p>You’re signed in. Open a gist link to read it. Some gists require membership in a specific Hugging Face organization.</p>
+    {% else %}
     <h1>Markdown in.<br>One <em>link</em> out.</h1>
-    <p>Share experiment notes, charts and files in a public gist. Write in your browser or publish straight from your agent.</p>
+    <p>Share experiment notes, charts and files from your browser or agent. Make your gist public or limit access to signed-in users or organization members.</p>
     <a class="btn solid login" href="/login"><img src="{{ assets }}/face.svg" width="25" height="25" alt="">Sign in with Hugging Face</a>
+    {% endif %}
     <div class="invites">Publishing is invite-only.</div>
     <div class="connect">
       <button class="inline" data-modal="agents">{{ icon('agent', 19) }}Connect via MCP {{ icon('arrow', 15) }}</button>
@@ -50,6 +55,7 @@
         <div class="byline">
           <time datetime="{{ item.updatedAt }}">{{ item.updatedAt[:10] }}</time>
           <span>Rev {{ item.revision }}</span>
+          {{ visibility_badge(item) }}
           <span>{{ icon('eye', 16) }}{{ item.views }} {{ 'view' if item.views == 1 else 'views' }}</span>
         </div>
       </div>

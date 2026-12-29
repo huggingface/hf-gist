@@ -4,6 +4,7 @@ import asyncio
 import re
 import secrets
 import shutil
+import time
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -15,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
+from gist.access import MEMBERSHIP_TTL
 from gist.agent_oauth import AgentOAuth
 from gist.web import create_app
 
@@ -194,14 +196,6 @@ def test_authorize_reuse_revoke_and_isolation(client, monkeypatch):
         ]["items"][0]["id"]
         == saved["id"]
     )
-    client.app.state.auth.allowed.clear()
-    assert (
-        "403"
-        in client.post("/mcp", json=LIST, headers=auth).json()["result"]["content"][0][
-            "text"
-        ]
-    )
-    client.app.state.auth.allowed.add("alice")
     assert (
         client.post(
             "/revoke", data={"client_id": form["client_id"], "token": token}
@@ -385,6 +379,7 @@ def device_decision(c, device, decision="allow", host=None):
     assert result.status_code == 200 and device["device_code"] not in result.text
     assert c.get(url).status_code == 400
     assert c.post("/oauth/consent", headers=ORIGIN, data=form).status_code == 403
+    return page
 
 
 def test_device_poll_consent_and_disconnect(client, clock):
@@ -412,6 +407,104 @@ def test_device_poll_consent_and_disconnect(client, clock):
     assert client.post("/oauth/disconnect", headers=headers).status_code == 200
     assert client.post("/token", data=unclaimed).status_code == 400
     assert client.post("/mcp", headers=auth, json=LIST).status_code == 401
+
+
+@pytest.mark.parametrize("flow", ["device", "pkce"])
+def test_reader_grants_keep_original_membership_deadline(client, monkeypatch, flow):
+    now = Mock(return_value=time.time())
+    monkeypatch.setattr(time, "time", now)
+    headers = ORIGIN | {"X-HF-Gist": "1"}
+    signed_in(client, "/oauth/device")
+
+    def create(**policy):
+        doc = client.post(
+            "/api/gists",
+            headers=headers,
+            json={"title": "Example", "markdown": "Shared", **policy},
+        ).json()
+        return {
+            **LIST,
+            "params": {"name": "hf_gist_get", "arguments": {"id": doc["id"]}},
+        }
+
+    team = create(visibility="organization", organizations=["Team"])
+    authenticated = create(visibility="authenticated")
+    assert client.post("/logout", headers=headers).status_code == 200
+    hf = client.app.state.auth.hf
+    hf.userinfo.return_value.update(preferred_username="reader", groups=["team"])
+    assert "<strong>reader</strong>" in signed_in(client, "/oauth/device").text
+
+    # Even a late approval cannot extend the HF membership snapshot.
+    now.return_value += MEMBERSHIP_TTL - 10
+    if flow == "device":
+        device, grant = start_device(client)
+        page = device_decision(client, device)
+        assert "read-only access" in page.text and "Delete your gists" not in page.text
+    else:
+        grant = issue(client)
+    token = client.post("/token", data=grant).json()["access_token"]
+    auth = {"Authorization": "Bearer " + token}
+
+    def read(message):
+        return client.post("/mcp", headers=auth, json=message)
+
+    assert read(team).json()["result"]["structuredContent"]["markdown"] == "Shared"
+    assert "403" in read(LIST).json()["result"]["content"][0]["text"]
+    now.return_value += 10
+    assert read(team).status_code == 401
+    assert (
+        read(authenticated).json()["result"]["structuredContent"]["markdown"]
+        == "Shared"
+    )
+
+    # Fresh browser authorization cannot refresh an existing token in place.
+    hf.userinfo.return_value.update(groups=[])
+    grant = issue(client)
+    assert hf.userinfo.await_count == 3
+    assert read(team).status_code == 401
+    assert client.post("/oauth/disconnect", headers=headers).status_code == 200
+    assert client.post("/token", data=grant).json()["error"] == "invalid_grant"
+    assert read(authenticated).status_code == 401
+
+
+def test_missing_membership_snapshot_requires_new_consent(client):
+    device, poll = start_device(client)
+    url = device["verification_uri_complete"]
+    page = signed_in(client, url)
+    assert "Delete your gists" in page.text
+    nonce = re.search('name="nonce" value="([^"]+)"', page.text)[1]
+    client.app.state.auth.memberships.clear()
+    response = client.post(
+        "/oauth/consent", headers=ORIGIN, data={"nonce": nonce, "decision": "allow"}
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login?target=" + urlsplit(url).path
+    assert client.post("/token", data=poll).json()["error"] == "authorization_pending"
+    device_decision(client, device)
+    assert "access_token" in client.post("/token", data=poll).json()
+
+
+def test_reader_approval_never_upgrades_to_publisher(client):
+    auth = client.app.state.auth
+    auth.hf.userinfo.return_value.update(preferred_username="reader")
+    p, _ = register(client)
+    nonce = approval(client, p)
+    auth.allowed.add("reader")
+    response = client.post(
+        "/oauth/consent", headers=ORIGIN, data={"nonce": nonce, "decision": "allow"}
+    )
+    assert response.status_code == 403
+
+    auth.allowed.remove("reader")
+    token = client.post("/token", data=issue(client)).json()["access_token"]
+    grant = issue(client)
+    auth.allowed.add("reader")
+    assert client.post("/token", data=grant).json()["error"] == "invalid_grant"
+    response = client.post(
+        "/mcp", json=LIST, headers={"Authorization": "Bearer " + token}
+    )
+    assert response.status_code == 401
+    assert 'error="invalid_token"' in response.headers["www-authenticate"]
 
 
 def test_device_client_is_separate_and_resource_bound(client):
@@ -652,3 +745,33 @@ async def test_cimd_saturation_fails_closed(fetch):
     finally:
         release.set()
         await asyncio.gather(*tasks)
+
+
+def test_publisher_grant_revoked_on_role_change(client):
+    token = client.post("/token", data=issue(client)).json()["access_token"]
+    headers = {"Authorization": "Bearer " + token}
+    client.app.state.auth.allowed.clear()
+    assert client.post("/mcp", json=LIST, headers=headers).status_code == 401
+    client.app.state.auth.allowed.add("alice")
+    assert client.post("/mcp", json=LIST, headers=headers).status_code == 401
+
+
+def test_grant_limit_is_per_user(client, monkeypatch):
+    monkeypatch.setattr("gist.agent_oauth.MAX_GRANTS_PER_USER", 1)
+
+    def connect():
+        token = client.post("/token", data=issue(client)).json()["access_token"]
+        return {"Authorization": "Bearer " + token}
+
+    publisher = connect()
+    client.post("/logout", headers=ORIGIN | {"X-HF-Gist": "1"})
+    client.app.state.auth.hf.userinfo.return_value.update(preferred_username="reader")
+    first, second = connect(), connect()
+    assert (
+        client.post("/mcp?auth=required", json=PING, headers=first).status_code == 401
+    )
+    for headers in (publisher, second):
+        assert (
+            client.post("/mcp?auth=required", json=PING, headers=headers).status_code
+            == 200
+        )

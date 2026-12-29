@@ -12,7 +12,12 @@ from gist.web import create_app
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def userinfo():
+    return AsyncMock(return_value={"preferred_username": "alice"})
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, userinfo):
     monkeypatch.setenv("GIST_ALLOWLIST", "alice")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -20,7 +25,7 @@ def site(tmp_path, monkeypatch):
         app = create_app(tmp_path, base)
         hf = app.state.auth.hf
         hf.authorize_access_token = AsyncMock(return_value={"access_token": "opaque"})
-        hf.userinfo = AsyncMock(return_value={"preferred_username": "alice"})
+        hf.userinfo = userinfo
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none"))
         thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()

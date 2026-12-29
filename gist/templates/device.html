@@ -7,7 +7,7 @@
     <div class="badge">{{ icon('agent', 26) }}</div>
     <div>
       <h1>{% if decision == 'allow' %}Agent connected{% elif decision == 'deny' %}Access denied{% else %}Connect an agent{% endif %}</h1>
-      Signed in as <strong>{{ owner }}</strong>
+      Signed in as <strong>{{ viewer }}</strong>
     </div>
   </header>
   {% if decision %}

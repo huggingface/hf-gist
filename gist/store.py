@@ -24,6 +24,7 @@ from time import perf_counter
 
 from fastapi import HTTPException
 
+from .access import Viewer, normalize_access, require_access
 from .images import validate_image
 
 _log = logging.getLogger(__name__)
@@ -150,6 +151,17 @@ def _prepare(previous, attachments, remove):
     return list(files.values()), blobs
 
 
+def _set_access(doc, visibility, organizations):
+    if visibility is None:
+        # Some clients fill in an empty list for omitted optional arrays.
+        if organizations is not None and organizations != []:
+            raise HTTPException(422, "Organizations require visibility.")
+        return
+    doc["visibility"], doc["organizations"] = normalize_access(
+        visibility, organizations
+    )
+
+
 def _validate_manifest(doc, id, revision, owner_key, slug):
     """Keep disk metadata bound to its commit, including safe attachment paths."""
     if (
@@ -166,6 +178,16 @@ def _validate_manifest(doc, id, revision, owner_key, slug):
         or not isinstance(doc.get("attachments"), list)
     ):
         raise ValueError("Invalid revision manifest")
+    # Only pre-policy manifests omit both fields. Never default a partial
+    # or malformed policy to public, even when reading a pinned revision.
+    if "visibility" not in doc and "organizations" not in doc:
+        doc.update(visibility="public", organizations=[])
+    elif not isinstance(doc.get("organizations"), list):
+        raise ValueError("Invalid organization list")
+    else:
+        doc["visibility"], doc["organizations"] = normalize_access(
+            doc.get("visibility"), doc["organizations"]
+        )
     for file in doc["attachments"]:
         if (
             not isinstance(file, dict)
@@ -343,7 +365,23 @@ class Store:
             self._docs.put(path, doc)
         return doc
 
-    def _public(self, doc, slug):
+    def _read_visible(self, id, history, revision, viewer):
+        # Hold the per-gist lock across authorization and the pinned read.
+        latest = self._read(id, history)
+        require_access(latest, viewer)
+        if revision is None:
+            return latest
+        doc = self._read(id, history, revision)
+        # Links and access belong to the gist, not the revision's content.
+        return {
+            **doc,
+            "slug": latest.get("slug"),
+            "visibility": latest["visibility"],
+            "organizations": latest["organizations"],
+        }
+
+    def _public(self, doc):
+        slug = doc.get("slug")
         id_url = f"{self.base_url}/g/{doc['id']}"
         files = [
             {
@@ -358,6 +396,7 @@ class Store:
             **doc,
             "uri": f"hf-gist://{doc['id']}",
             "slug": slug,
+            "organizations": doc["organizations"].copy(),
             "url": f"{self.base_url}/@{doc['owner']}/{slug}" if slug else id_url,
             "attachments": files,
         }
@@ -418,9 +457,19 @@ class Store:
             len(blobs),
             (perf_counter() - started) * 1000,
         )
-        return self._public(doc, slug)
+        return self._public(doc)
 
-    def create(self, owner, title, markdown, attachments=(), *, slug=None):
+    def create(
+        self,
+        owner,
+        title,
+        markdown,
+        attachments=(),
+        *,
+        slug=None,
+        visibility=None,
+        organizations=None,
+    ):
         history = _History(_owner_key(owner))
         _validate_slug(slug)
         id = secrets.token_hex(16)
@@ -429,6 +478,8 @@ class Store:
             "id": id,
             "owner": owner,
             "slug": slug,
+            "visibility": "public",
+            "organizations": [],
             "title": title,
             "markdown": markdown,
             "revision": 1,
@@ -436,6 +487,7 @@ class Store:
             "updatedAt": now,
             "attachments": [],
         }
+        _set_access(doc, visibility, organizations)
         result = self._publish(doc, history, attachments, ())
         with self._index_lock:
             self._index[id] = history
@@ -462,11 +514,14 @@ class Store:
         remove=(),
         *,
         slug=None,
+        visibility=None,
+        organizations=None,
     ):
         history = self._lookup(id)
         with history.lock:
             self._authorize(owner, history, if_revision)
             doc = self._read(id, history).copy()
+            _set_access(doc, visibility, organizations)
             if slug is not None:
                 _validate_slug(slug)
                 if doc.get("slug") not in (None, slug):
@@ -488,12 +543,10 @@ class Store:
             self._hide(id, history)
         self._cleanup(id)
 
-    def get(self, id, revision=None):
+    def get(self, id, revision=None, *, viewer: Viewer | None = None):
         history = self._lookup(id)
         with history.lock:
-            doc = self._read(id, history, revision)
-            # A slug is a link to the gist, not part of the revision's content.
-            return self._public(doc, history.versions[history.latest][1])
+            return self._public(self._read_visible(id, history, revision, viewer))
 
     def list(self, owner):
         owner_key = _owner_key(owner)
@@ -514,15 +567,13 @@ class Store:
                             raise
                         continue  # A damaged gist must not hide the rest of the library.
                     history.summary = {k: v for k, v in doc.items() if k != "markdown"}
-                results.append(
-                    self._public(history.summary, history.versions[history.latest][1])
-                )
+                results.append(self._public(history.summary))
         return sorted(results, key=lambda d: d["updatedAt"], reverse=True)
 
-    def file(self, id, revision, name):
+    def file(self, id, revision, name, *, viewer: Viewer | None = None):
         history = self._lookup(id)
         with history.lock:
-            doc = self._read(id, history, revision)
+            doc = self._read_visible(id, history, revision, viewer)
             for f in doc["attachments"]:
                 if f["name"] == name:
                     path = self._objects / id / f["key"]

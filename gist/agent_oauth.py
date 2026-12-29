@@ -21,9 +21,11 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from itsdangerous import BadData, URLSafeSerializer
 
 from . import cimd
+from .access import Viewer
 from .auth import AGENT_PREFIX, Auth
 
 LIFETIME = 8 * 3600
+MAX_GRANTS_PER_USER = 32
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 DEVICE_TTL = 300
 POLL_INTERVAL = 2
@@ -151,14 +153,14 @@ class Device:
     client_name: str
     ticket: str
     user_code: str
-    owner: str | None = None
+    viewer: Viewer | None = None
     denied: bool = False
     next_poll: float = 0
     interval: int = POLL_INTERVAL
 
     @property
     def pending(self):
-        return self.owner is None and not self.denied
+        return self.viewer is None and not self.denied
 
 
 class AgentOAuth:
@@ -327,26 +329,26 @@ class AgentOAuth:
         )
 
     async def enter_code(self, request: Request):
-        owner = self.auth.session_owner(request)
-        if not owner:
+        viewer = self.auth.session_viewer(request)
+        if not viewer or not viewer.memberships_fresh:
             return RedirectResponse("/login?target=/oauth/device", status_code=303)
-        return self.page(request, "device", owner)
+        return self.page(request, "device", viewer)
 
     async def verify_code(self, request: Request):
         form = await _body(request)
-        owner = self.auth.session_owner(request)
-        if not owner or request.headers.get("origin") != self.issuer:
+        viewer = self.auth.session_viewer(request)
+        if not viewer or request.headers.get("origin") != self.issuer:
             raise HTTPException(403, "Sign in to enter your agent code.")
         # Limit short-code guesses by verified identity, not proxy address or cookie.
-        failures = self.failures.get(owner, 0)
+        failures = self.failures.get(viewer.name, 0)
         if failures >= 10:
             raise HTTPException(429, "Too many attempts. Try again in five minutes.")
         code = form.get("user_code", "").strip().replace("-", "").upper()
         for d in self.devices.values():
             if d.pending and code == d.user_code.replace("-", ""):
                 return RedirectResponse("/oauth/consent/" + d.ticket, status_code=303)
-        self.failures[owner] = failures + 1
-        return self.page(request, "device", owner, status=400, invalid=True)
+        self.failures[viewer.name] = failures + 1
+        return self.page(request, "device", viewer, status=400, invalid=True)
 
     def _return(self, redirect, state, **result):
         if state:
@@ -398,17 +400,21 @@ class AgentOAuth:
 
     async def consent(self, request: Request, ticket: str):
         approval = self._approval(ticket)
-        owner = self.auth.session_owner(request)
-        if not owner:
+        viewer = self.auth.session_viewer(request)
+        if not viewer or not viewer.memberships_fresh:
             return RedirectResponse(
                 "/login?target=/oauth/consent/" + ticket, status_code=303
             )
         nonce = secrets.token_urlsafe(32)
-        request.session["consent"] = [ticket, nonce]
+        request.session["consent"] = {
+            "ticket": ticket,
+            "nonce": nonce,
+            "publisher": viewer.publisher,
+        }
         return self.page(
             request,
             "consent",
-            owner,
+            viewer,
             nonce=nonce,
             approval=approval,
             metadata_host=cimd.metadata_host(approval.client_id)
@@ -418,31 +424,41 @@ class AgentOAuth:
 
     async def decide(self, request: Request):
         form = await _body(request)
-        owner = self.auth.session_owner(request)
-        ticket, nonce = request.session.get("consent", (None, None))
+        viewer = self.auth.session_viewer(request)
+        consent = request.session.get("consent")
         if (
-            not owner
+            not viewer
             or request.headers.get("origin") != self.issuer
-            or not nonce
-            or form.get("nonce") != nonce
+            or not isinstance(consent, dict)
+            or form.get("nonce") != consent["nonce"]
+            or viewer.publisher != consent["publisher"]
             or form.get("decision") not in {"allow", "deny"}
         ):
             raise HTTPException(403, "Invalid approval. Reconnect your agent.")
         request.session.pop("consent")
+        ticket = consent["ticket"]
         approval = self._approval(ticket)
+        if form["decision"] == "allow" and not viewer.memberships_fresh:
+            return RedirectResponse(
+                "/login?target=/oauth/consent/" + ticket, status_code=303
+            )
         if isinstance(approval, Device):
             approval.denied = form["decision"] == "deny"
             if not approval.denied:
-                approval.owner = owner
-            return self.page(request, "device", owner, decision=form["decision"])
+                approval.viewer = viewer
+            return self.page(request, "device", viewer, decision=form["decision"])
         self.pending.pop(ticket, None)
         if form["decision"] == "deny":
             return self._return(
                 approval.redirect_uri, approval.state, error="access_denied"
             )
         code = secrets.token_urlsafe(32)
-        self.codes[_digest(code)] = (owner, approval)
+        self.codes[_digest(code)] = (viewer, approval)
         return self._return(approval.redirect_uri, approval.state, code=code)
+
+    def _same_role(self, viewer: Viewer) -> bool:
+        # Never promote a read-only approval or accept a revoked publisher grant.
+        return viewer.publisher == (viewer.name in self.auth.allowed)
 
     async def token(self, request: Request):
         form = await _body(request)
@@ -457,10 +473,10 @@ class AgentOAuth:
         grant = self.codes.pop(_digest(form.get("code", "")), None)
         if not grant:
             return _error("invalid_grant")
-        owner, approval = grant
+        viewer, approval = grant
         verifier = form.get("code_verifier", "")
         if (
-            owner not in self.auth.allowed
+            not self._same_role(viewer)
             or form.get("client_id") != approval.client_id
             or form.get("redirect_uri") != approval.redirect_uri
             or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
@@ -469,7 +485,7 @@ class AgentOAuth:
             )
         ):
             return _error("invalid_grant")
-        return self._issue(owner, approval.client_id)
+        return self._issue(viewer, approval.client_id)
 
     def _poll(self, form):
         if form.get("resource") != self.resource:
@@ -491,13 +507,20 @@ class AgentOAuth:
             return _error("slow_down" if early else "authorization_pending")
         # No await between the decision check, consumption and issuance.
         self.devices.pop(key, None)
-        if device.denied or device.owner not in self.auth.allowed:
+        if not device.viewer or not self._same_role(device.viewer):
             return _error("access_denied")
-        return self._issue(device.owner, device.client_id)
+        return self._issue(device.viewer, device.client_id)
 
-    def _issue(self, owner, client_id):
+    def _issue(self, viewer: Viewer, client_id):
+        # A single reader must not be able to churn the shared token cache.
+        # TTLCache iterates in expiry order; grants all have the same lifetime.
+        existing = [
+            key for key, (user, _) in self.tokens.items() if user.name == viewer.name
+        ]
+        if len(existing) >= MAX_GRANTS_PER_USER:
+            self.tokens.pop(existing[0], None)
         token = AGENT_PREFIX + secrets.token_urlsafe(32)
-        self.tokens[_digest(token)] = (owner, client_id)
+        self.tokens[_digest(token)] = (viewer, client_id)
         return JSONResponse(
             {
                 "access_token": token,
@@ -508,14 +531,22 @@ class AgentOAuth:
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
-    async def bearer(self, authorization):
+    async def bearer(self, authorization: str | None) -> Viewer | None:
         if authorization:
             scheme, _, token = authorization.partition(" ")
             if scheme.lower() == "bearer" and token.startswith(AGENT_PREFIX):
-                grant = self.tokens.get(_digest(token))
+                key = _digest(token)
+                grant = self.tokens.get(key)
                 if not grant:
                     raise HTTPException(401, "Expired or revoked hf-gist credential.")
-                return self.auth.check(grant[0])
+                viewer, _ = grant
+                if not self._same_role(viewer):
+                    self.tokens.pop(key, None)
+                    raise HTTPException(
+                        401, "Permissions changed. Reconnect your agent."
+                    )
+                # Organization access retains the original HF sign-in deadline.
+                return viewer
         return await self.auth.bearer(authorization)
 
     async def revoke(self, request: Request):
@@ -528,14 +559,14 @@ class AgentOAuth:
 
     async def disconnect(self, request: Request):
         self.auth.check_origin(request)
-        owner = self.auth.session_owner(request)
-        if not owner:
+        viewer = self.auth.session_viewer(request)
+        if not viewer:
             raise HTTPException(401, "Sign in to disconnect agents.")
         for cache in (self.codes, self.tokens):
             for key, (user, _) in list(cache.items()):
-                if user == owner:
+                if user.name == viewer.name:
                     cache.pop(key, None)
         for key, device in list(self.devices.items()):
-            if device.owner == owner:
+            if device.viewer and device.viewer.name == viewer.name:
                 self.devices.pop(key, None)
         return {"ok": True}

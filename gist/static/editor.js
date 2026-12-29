@@ -5,6 +5,8 @@
   const form = $("#editor");
   const title = $("#title");
   const slug = $("#slug");
+  const visibility = form.elements.visibility;
+  const organizations = $("#organizations");
   const markdown = $("#markdown");
   const preview = $("#preview");
   const upload = $("#files");
@@ -21,6 +23,19 @@
       markdown.focus();
     }
   };
+  function showOrganizations() {
+    const restricted = visibility.value === "organization";
+    $("#organization-field").hidden = !restricted;
+    organizations.disabled = !restricted;
+  }
+  $(".audiences").addEventListener("change", showOrganizations);
+  window.addEventListener("pageshow", showOrganizations);
+
+  function accessChanged() {
+    return !form.querySelector('[name="visibility"]:checked').defaultChecked ||
+      (visibility.value === "organization" && organizations.value !== organizations.defaultValue);
+  }
+
   const original = new Map();
   const files = new Map();
   let saved = false;
@@ -39,7 +54,7 @@
   window.addEventListener("beforeunload", event => {
     if (saved) return;
     if (title.defaultValue !== title.value || slug.defaultValue !== slug.value ||
-        markdown.defaultValue !== markdown.value ||
+        markdown.defaultValue !== markdown.value || accessChanged() ||
         files.size !== original.size || [...files.values()].some(item => item.blob)) {
       event.preventDefault();
       event.returnValue = true;
@@ -263,6 +278,11 @@ Train time | 38 min | −12 min
         attachments: await Promise.all([...files.values()].filter(file => file.blob).map(encode)),
       };
       if (!slug.readOnly && slug.value) payload.slug = slug.value;
+      if (!id || accessChanged()) {
+        payload.visibility = visibility.value;
+        payload.organizations = visibility.value === "organization"
+          ? organizations.value.split(",").map(name => name.trim()).filter(Boolean) : [];
+      }
       if (id) {
         payload.ifRevision = Number(revision);
         payload.remove = [...original.keys()].filter(name => !files.has(name));

@@ -18,6 +18,7 @@ from mcp.client.streamable_http import streamable_http_client
 from PIL import Image
 
 from gist import ptc
+from gist.access import Viewer
 from gist.auth import Auth
 from gist.web import create_app
 
@@ -31,7 +32,15 @@ def app(tmp_path, monkeypatch):
     async def bearer(self, value):
         if value == "Bearer invalid":
             raise HTTPException(401, "Invalid token")
-        return {"Bearer test-alice": "alice", "Bearer test-bob": "bob"}.get(value)
+        return {
+            "Bearer test-alice": Viewer("alice", publisher=True),
+            "Bearer test-bob": Viewer("bob", publisher=True),
+            "Bearer test-reader": Viewer("reader", frozenset({"team"})),
+            "Bearer test-retired": Viewer("alice"),
+            "Bearer test-stale": Viewer(
+                "stale", frozenset({"team"}), memberships_until=0
+            ),
+        }.get(value)
 
     monkeypatch.setattr(Auth, "bearer", bearer)
     return create_app(tmp_path, BASE)
@@ -114,8 +123,19 @@ async def test_sdk_handshake_and_typed_results(app):
         assert not tools["hf_gist_update"].annotations.destructiveHint
         assert tools["hf_gist_get"].annotations.readOnlyHint
         assert tools["hf_gist_stats"].title == "Page view analytics"
-        title = tools["hf_gist_create"].inputSchema["properties"]["title"]
+        create = tools["hf_gist_create"].inputSchema["properties"]
+        update = tools["hf_gist_update"].inputSchema["properties"]
+        title = create["title"]
         assert "title" not in title and title["maxLength"] == 160
+        assert create["visibility"]["default"] == "public"
+        assert create["visibility"]["enum"] == [
+            "public",
+            "authenticated",
+            "organization",
+        ]
+        assert update["visibility"].get("default") is None
+        for schema in (create, update):
+            assert schema["organizations"]["maxItems"] == 20
         skill = (await session.list_resources()).resources[0]
         assert (
             "hf_gist_create"
@@ -189,6 +209,7 @@ def test_revisioned_crud_and_public_access(client):
         client, "create", title="Run", markdown="[Data](runs.csv)", attachments=[upload]
     )
     assert "markdown" not in post and post["owner"] == "alice"
+    assert post["visibility"] == "public" and post["organizations"] == []
     assert call(client, "list") == {"items": [post], "total": 1}
     assert call(client, "list", offset=1)["items"] == []
     assert call(client, "list", user="bob")["total"] == 0
@@ -217,6 +238,138 @@ def test_revisioned_crud_and_public_access(client):
     )
     assert call(client, "delete", id=key, if_revision=2) == {"ok": True}
     call(client, "get", id=key, user=None, revision=1, error="404")
+
+
+def test_protected_reads_follow_current_policy_and_challenge(client):
+    upload = {"name": "data.txt", "text": "sample"}
+    saved = call(
+        client,
+        "create",
+        title="Report",
+        markdown="First",
+        slug="run",
+        attachments=[upload],
+    )
+    key = saved["id"]
+    pin = saved["url"] + "/r/1"
+    protected = call(
+        client,
+        "update",
+        id=key,
+        if_revision=1,
+        markdown="Second",
+        visibility="organization",
+        organizations=["other", "TeAm"],
+    )
+    assert protected["visibility"] == "organization"
+    assert protected["organizations"] == ["other", "team"]
+    assert call(client, "list")["items"] == [protected]
+
+    for tool, args in [
+        ("get", {"id": pin, "include_markdown": False}),
+        ("file", {"id": key, "revision": 1, "name": upload["name"], "as_base64": True}),
+    ]:
+        message = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "hf_gist_" + tool, "arguments": args},
+        }
+        for headers in ({}, {"Authorization": "Bearer test-stale"}):
+            response = client.post("/mcp", json=message, headers=headers)
+            assert response.status_code == 401
+            challenge = response.headers["www-authenticate"]
+            assert "resource_metadata=" in challenge
+            assert ('error="invalid_token"' in challenge) == bool(headers)
+        call(client, tool, user="bob", error="403", **args)
+        assert (
+            client.post(
+                "/mcp?auth=required",
+                json=message,
+                headers={"Authorization": "Bearer test-reader"},
+            ).json()["result"]["isError"]
+            is False
+        )
+
+    doc = call(client, "get", id=pin, user="reader")
+    assert doc["markdown"] == "First" and doc["visibility"] == "organization"
+    assert doc["organizations"] == protected["organizations"]
+    assert call(client, "file", id=pin, name=upload["name"], user="reader") == upload
+    changed = call(client, "update", id=key, if_revision=2, title="Revised")
+    assert changed["organizations"] == protected["organizations"]
+    changed = call(client, "update", id=key, if_revision=3, visibility="authenticated")
+    assert changed["organizations"] == []
+    assert call(client, "get", id=pin, user="bob")["visibility"] == "authenticated"
+    assert call(client, "file", id=pin, user="reader", name=upload["name"]) == upload
+    call(client, "update", id=key, if_revision=4, visibility="public")
+    assert call(client, "get", id=pin, user=None)["visibility"] == "public"
+    assert call(client, "file", id=pin, user=None, name=upload["name"]) == upload
+
+
+def test_reader_cannot_publish_or_use_owner_tools(client):
+    create = {
+        "title": "Report",
+        "markdown": "Notes",
+        "visibility": "organization",
+        "organizations": ["team"],
+    }
+    key = call(client, "create", **create)["id"]
+    # An author removed from the allowlist still reads their own report.
+    assert call(client, "get", user="retired", id=key)["markdown"] == "Notes"
+    for tool, args in [
+        ("create", create),
+        ("list", {}),
+        ("stats", {"id": key}),
+        ("update", {"id": key, "if_revision": 1, "visibility": "public"}),
+        ("delete", {"id": key, "if_revision": 1}),
+    ]:
+        call(client, tool, user="retired", error="allowlist", **args)
+
+
+def test_empty_client_defaults_preserve_visibility(client):
+    saved = call(client, "create", title="T", markdown="M", organizations=[])
+    assert saved["visibility"] == "public"
+    key = saved["id"]
+    call(
+        client,
+        "update",
+        id=key,
+        if_revision=1,
+        visibility="organization",
+        organizations=["team"],
+    )
+    edited = call(
+        client,
+        "update",
+        id=key,
+        if_revision=2,
+        title="Revised",
+        visibility=None,
+        organizations=[],
+    )
+    assert edited["visibility"] == "organization"
+    assert edited["organizations"] == ["team"]
+
+
+def test_reject_inconsistent_policies(client):
+    create = {"title": "Report", "markdown": "Notes"}
+    key = call(client, "create", **create)["id"]
+    for policy in [
+        {"organizations": ["team"]},
+        {"visibility": "authenticated", "organizations": ["team"]},
+        {"visibility": "organization", "organizations": ["@team"]},
+        {"visibility": "organization"},
+    ]:
+        call(client, "create", error="422", **create, **policy)
+        call(client, "update", id=key, if_revision=1, error="422", **policy)
+    call(
+        client,
+        "update",
+        id=key,
+        if_revision=1,
+        visibility="private",
+        error="Invalid arguments",
+    )
 
 
 def test_image_media_or_composable_upload(client):
@@ -449,6 +602,13 @@ def test_stream_limits_and_http_guards(client, monkeypatch):
         ).status_code
         == 401
     )
+    for endpoint in ("/mcp", "/mcp?auth=required"):
+        response = client.post(
+            endpoint,
+            headers={**headers, "Authorization": "Bearer test-reader"},
+            content=chunks(data),
+        )
+        assert response.status_code == 403
     assert (
         client.post("/mcp", headers={**headers, **BEARER}, content=chunks(data)).json()[
             "result"
@@ -495,5 +655,26 @@ def test_companion_posts_local_files_without_echoing_them(
         call(client, "get", id=post["uri"])["attachments"][0]["size"]
         == text.stat().st_size
     )
-    main(["--id", post["id"], "--if-revision", "1", "--remove", "data.txt"])
-    assert json.loads(capsys.readouterr().out)["revision"] == 2
+    assert post["visibility"] == "public" and post["organizations"] == []
+    update = ["--id", post["id"], "--if-revision"]
+    with pytest.raises(SystemExit):
+        main([*update, "1", "--visibility", "organization"])
+    with pytest.raises(SystemExit):
+        main([*update, "1", "--organization", "team"])
+    main(
+        [
+            *update,
+            "1",
+            "--visibility",
+            "organization",
+            "--organization",
+            "team",
+            "--organization",
+            "other",
+        ]
+    )
+    assert json.loads(capsys.readouterr().out)["organizations"] == ["team", "other"]
+    main([*update, "2", "--remove", "data.txt"])
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["revision"] == 3 and saved["visibility"] == "organization"
+    assert saved["organizations"] == ["team", "other"]

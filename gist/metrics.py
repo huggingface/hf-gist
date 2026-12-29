@@ -9,6 +9,8 @@ from threading import Lock
 
 from fastapi import HTTPException
 
+from .access import Viewer
+
 BOT = re.compile(
     "bot|crawler|spider|preview|unfurl|slack|whatsapp|facebookexternalhit|curl/|python-|httpx/",
     re.IGNORECASE,
@@ -123,6 +125,6 @@ class Views:
             }
 
     def stats(self, owner, id):
-        if self.store.get(id)["owner"] != owner:
+        if self.store.get(id, viewer=Viewer(owner))["owner"] != owner:
             raise HTTPException(403, "Only the author may view these counts.")
         return self.totals(id)

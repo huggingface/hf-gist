@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
+from gist.access import Viewer
 from gist.store import Store
 
 BASE = "https://example.org"
@@ -60,6 +61,8 @@ def test_owner_list_history_and_absolute_urls(store, tmp_path):
         "uri": f"hf-gist://{id}",
         "owner": "alice",
         "slug": None,
+        "visibility": "public",
+        "organizations": [],
         "title": "First",
         "markdown": "Hi",
         "revision": 1,
@@ -101,6 +104,116 @@ def test_owner_list_history_and_absolute_urls(store, tmp_path):
     assert moved["attachments"][0]["url"].startswith("https://other.example/g/")
 
 
+def test_latest_access_controls_every_revision_and_file(store, tmp_path):
+    first = store.create("alice", "First", "Hi", [upload("one.txt")])
+    id = first["id"]
+    member = Viewer("bob", frozenset({"team"}))
+    outsider = Viewer("carol", frozenset({"other"}), publisher=True)
+    policy = {"visibility": "organization", "organizations": ["team"]}
+    second = store.update("alice", id, 1, title="New", **policy)
+    error(403, store.update, member.name, id, 2, visibility="public")
+    error(409, store.update, "alice", id, 1, visibility="public")
+    for s in (store, Store(tmp_path, BASE)):
+        for viewer, status in ((None, 401), (outsider, 403)):
+            error(status, s.get, id, viewer=viewer)
+            error(status, s.get, id, 1, viewer=viewer)
+            error(status, s.file, id, 1, "one.txt", viewer=viewer)
+            error(status, s.file, id, 2, "one.txt", viewer=viewer)
+        for viewer in (Viewer("alice"), member):
+            assert s.get(id, viewer=viewer) == second
+            assert s.get(id, 1, viewer=viewer) == {**first, **policy}
+            assert s.file(id, 1, "one.txt", viewer=viewer) == (b"hello", "text/plain")
+
+    third = store.update("alice", id, 2, visibility="authenticated")
+    assert third["organizations"] == []
+    error(401, store.get, id, 2)
+    error(401, store.file, id, 1, "one.txt")
+    assert store.get(id, 1, viewer=Viewer("dave"))["visibility"] == "authenticated"
+    assert store.file(id, 2, "one.txt", viewer=outsider)[0] == b"hello"
+
+    store.update("alice", id, 3, visibility="public")
+    recovered = Store(tmp_path, BASE)
+    assert recovered.get(id, 2) == {
+        **second,
+        "visibility": "public",
+        "organizations": [],
+    }
+    assert recovered.file(id, 2, "one.txt")[0] == b"hello"
+
+
+def test_organization_lists_are_normalized_preserved_and_isolated(store, tmp_path):
+    names = ["Team-A", "TEAM-B", "team-a"]
+    first = store.create("a", "T", "", visibility="organization", organizations=names)
+    assert first["organizations"] == ["team-a", "team-b"]
+    id = first["id"]
+    names.clear()
+    first["organizations"].append("other")
+    updated = store.update("a", id, 1, markdown="Edit")
+    assert updated["organizations"] == ["team-a", "team-b"]
+    updated["organizations"].clear()
+    member = Viewer("reader", frozenset({"team-b"}))
+    for s in (store, Store(tmp_path, BASE)):
+        s.get(id, 1, viewer=member)["organizations"].append("other")
+        s.list("a")[0]["organizations"].clear()
+        error(403, s.get, id, viewer=Viewer("reader", frozenset({"other"})))
+        latest = s.get(id, viewer=member)
+        assert latest["visibility"] == "organization"
+        assert latest["organizations"] == ["team-a", "team-b"]
+        assert s.list("a") == [{k: v for k, v in latest.items() if k != "markdown"}]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"organizations": ["team"]},
+        {"visibility": "unknown"},
+        {"visibility": "public", "organizations": ["team"]},
+        {"visibility": "authenticated", "organizations": ["team"]},
+        {"visibility": "organization"},
+        {"visibility": "organization", "organizations": ["@team"]},
+        {"visibility": "organization", "organizations": ["team"] * 21},
+    ],
+)
+def test_invalid_policy_does_not_publish(store, policy):
+    error(422, store.create, "a", "T", "", **policy)
+    assert store.list("a") == []
+    first = store.create(
+        "a", "T", "", visibility="organization", organizations=["team"]
+    )
+    error(422, store.update, "a", first["id"], 1, **policy)
+    assert store.get(first["id"], viewer=Viewer("a")) == first
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"organizations": []},
+        {"visibility": None, "organizations": []},
+        {"visibility": "public"},
+        {"visibility": "public", "organizations": None},
+        {"visibility": "unknown", "organizations": []},
+        {"visibility": "organization", "organizations": []},
+        {"visibility": "organization", "organizations": ["@team"]},
+    ],
+)
+def test_corrupt_latest_policy_blocks_old_revisions_and_files(store, tmp_path, policy):
+    id = store.create("a", "T", "", [upload("one.txt")])["id"]
+    store.update("a", id, 1, visibility="authenticated")
+    folder = tmp_path / "objects" / id
+    path = next(
+        p for p in folder.glob("*.json") if json.loads(p.read_bytes())["revision"] == 2
+    )
+    doc = json.loads(path.read_bytes())
+    del doc["visibility"], doc["organizations"]
+    path.write_text(json.dumps({**doc, **policy}))
+
+    recovered = Store(tmp_path, BASE)
+    error(503, recovered.get, id)
+    error(503, recovered.get, id, 1)
+    error(503, recovered.file, id, 1, "one.txt")
+    assert recovered.list("a") == []
+
+
 def test_slug_create_is_scoped_and_never_reused(store, tmp_path):
     slug = "v2-" + "x" * 61
     first = store.create("alice", "First", "", [upload("one.txt")], slug=slug)
@@ -139,7 +252,7 @@ def test_slug_can_be_set_on_legacy_gist(tmp_path, store):
     id = first["id"]
     manifest = next((tmp_path / "objects" / id).glob("*.json"))
     legacy = json.loads(manifest.read_bytes())
-    del legacy["slug"]
+    del legacy["slug"], legacy["visibility"], legacy["organizations"]
     manifest.write_text(json.dumps(legacy))
 
     recovered = Store(tmp_path, BASE)

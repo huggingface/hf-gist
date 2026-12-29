@@ -7,7 +7,7 @@
     <div class="badge">{{ icon('agent', 26) }}</div>
     <div>
       <h1>Allow agent access?</h1>
-      Signed in as <strong>{{ owner }}</strong>
+      Signed in as <strong>{{ viewer }}</strong>
     </div>
   </header>
   <dl>
@@ -27,11 +27,15 @@
   </dl>
   <strong>This app will be able to:</strong>
   <ul>
+    <li>{{ icon('eye') }}Read gists and files you can access, including those shared with your organizations</li>
+    {% if owner %}
     <li>{{ icon('text') }}List your gists and inspect their metrics</li>
-    <li>{{ icon('pencil') }}Publish new public gists and revise existing ones</li>
+    <li>{{ icon('pencil') }}Publish, revise and change who can read your gists</li>
     <li>{{ icon('trash') }}<strong>Delete your gists</strong></li>
+    {% endif %}
   </ul>
-  <p class="fine">Access lasts 8 hours or until this Space restarts, whichever comes first. The app gets no Hugging Face token or repository access.</p>
+  {% if not owner %}<p>This is read-only access.</p>{% endif %}
+  <p class="fine">Access lasts up to 8 hours, or until this Space restarts. Organization access expires one hour after sign-in and requires a new approval to renew. The app gets no Hugging Face token or repository access.</p>
   {% if approval.user_code %}
   <p class="warning">Only allow access if you started this login and the code matches your terminal. Deny requests sent by someone else.</p>
   {% else %}

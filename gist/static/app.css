@@ -308,6 +308,16 @@ code, pre {font-family: var(--mono)}
   gap: 8px 16px;
 }
 .byline span {display: inline-flex; align-items: center; gap: 6px}
+.byline .visibility {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 7px;
+}
 .empty {text-align: center; padding-top: 6vh}
 .empty img {margin-bottom: 14px}
 .empty p {margin: 14px 0 24px; color: var(--muted)}
@@ -468,6 +478,32 @@ input::placeholder, textarea::placeholder {color: var(--muted); opacity: .95}
 #markdown:focus-visible {outline: 1px solid var(--accent); outline-offset: 0}
 #attachments .file {padding: 5px 8px 5px 14px}
 #attachments:not(:empty) {margin-top: 15px}
+.access {
+  min-width: 0;
+  margin: 22px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.access legend {padding: 0; margin-bottom: 6px}
+.audiences {display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px}
+.audiences label, #organizations {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.audiences label {display: flex; gap: 9px; cursor: pointer}
+.audiences label:has(:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+.audiences input {margin: 3px 0 0; align-self: start; accent-color: var(--accent)}
+.access .fine {display: block; font-weight: 400}
+#organization-field {margin-top: 14px}
+#organizations {width: 100%; margin: 4px 0; font: 16px var(--mono)}
+#organizations-help {margin: 0}
 .endbar {margin-top: 18px}
 .endbar p {max-width: 355px; margin: 0}
 .endbar .tools {margin-left: auto; gap: 10px}
@@ -568,6 +604,8 @@ html:has(#viewer[open]) {overflow: hidden}
   .reader header h1 {margin-bottom: 18px}
   .reader .tools {margin-left: auto}
   .history nav {width: 100%; justify-content: space-between}
+  .audiences {grid-template-columns: 1fr; gap: 6px}
+  .audiences label {padding-block: 7px}
   .endbar p {font-size: 13px}
   .prose {font-size: 16.5px}
 }

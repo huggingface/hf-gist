@@ -6,6 +6,8 @@ colorTo: blue
 sdk: docker
 app_port: 7860
 hf_oauth: true
+hf_oauth_scopes:
+  - read-memberships
 short_description: Share Markdown, charts and Hub results with a link.
 ---
 
@@ -13,10 +15,29 @@ short_description: Share Markdown, charts and Hub results with a link.
 
 [Open hf-gist](https://evalstate-hf-gist.hf.space/) · [Deploy your own Space](AGENTS.md) · Share a Markdown report with one link.
 
-**Unlisted, not private.** No feed, directory or sign-in to read. Anyone with
-the URL can read the Markdown, attachments and **all previous revisions**.
-Do not share secrets. Social clients may cache previews; external HTTPS images
-load from their original host. Use attachments to avoid third-party requests.
+## Who can read a gist?
+
+Choose **Visibility** in the editor. The same options work through the API and MCP.
+
+| Visibility | Who can open a shared link |
+|---|---|
+| Public (default) | Anyone with the link, without signing in. Existing gists stay public. |
+| Signed-in users | Anyone authenticated with Hugging Face. |
+| Organization members | Signed-in members of **any** listed HF organization. |
+
+For example, select **Organization members** and enter `huggingface` to share
+with that organization. Use 1–20 comma-separated HF organization handles, not
+display names or `@` prefixes. Matching is case-insensitive and by name, not ID:
+review the list if an organization renames or gives up its handle.
+
+A restricted page prompts for HF sign-in, then returns to the shared link.
+Readers don't need publishing access. Authors can always read their own gists.
+There is no public directory or list of gists shared with you.
+
+**Changes affect every revision**, including pinned links, Markdown and files.
+Making a gist public exposes its entire history. Restricting or deleting one
+can't recall copies or cached previews. Don't share secrets. External HTTPS
+images load from their original host; use attachments to avoid third-party requests.
 
 ## Publish
 
@@ -31,13 +52,14 @@ Click **Rev N** to pin either form with `/r/N`. Use the appearance icon in the
 header to choose System, Light or Dark; this preference stays in your browser.
 
 Only the author can edit, delete or see approximate view counts. Deleting
-makes all revisions unavailable through the app. Cached files may remain
-for five minutes.
+makes all revisions unavailable through the app.
 
 ## Read as Markdown
 
 Append `.md` to the **path** of any shared gist link, before any `?query` or
-`#fragment`. No sign-in or MCP client is needed. Use the ordinary link for
+`#fragment`. The same visibility applies. For restricted reads a script
+can send an HF bearer token in the `Authorization` header to a trusted
+server (401 if missing or expired, 403 if denied). Use the ordinary link for
 people and the `.md` link for a script or agent that wants the source.
 
 | Version | Rendered page | Original Markdown |
@@ -67,7 +89,7 @@ MCP client. No particular agent, model or local Python package is required.
 
 | Client or use case | Endpoint | What happens |
 |---|---|---|
-| Public reads only | `https://evalstate-hf-gist.hf.space/mcp` | Discover tools, read a shared gist or attachment, or preview public dataset rows without signing in. |
+| Public reads only | `https://evalstate-hf-gist.hf.space/mcp` | Discover tools, read a public gist or attachment, or preview public dataset rows without signing in. |
 | Client supports step-up OAuth | `https://evalstate-hf-gist.hf.space/mcp` | Start anonymously. The first protected call returns an HTTP 401 Bearer challenge. The client signs you in and retries the call. |
 | Client only handles OAuth at startup | `https://evalstate-hf-gist.hf.space/mcp?auth=required` | Require authentication from the first request, even for discovery and public reads on this connection. |
 | Automation or no OAuth support | `https://evalstate-hf-gist.hf.space/mcp` | Supply a dedicated Hugging Face bearer token in the client's `Authorization` header. |
@@ -91,13 +113,16 @@ The client chooses the flow independently of the endpoint above.
   address. After approval the browser returns to the client on the same
   machine (authorization code with S256 PKCE).
 
-Sign in with an allowlisted Hugging Face account. The app supplies its own
+Sign in with your Hugging Face account. The app supplies its own
 name. For CIMD, check the metadata host too. It tells you where hf-gist found
 the description, not which program started the request. Reject unexpected
-requests. The `gist` permission includes listing
+requests. The `gist` permission includes reading any gist or attachment
+you can access. For allowlisted publishers it also includes listing
 your gists, publishing, editing, deleting and viewing metrics. An approved
 client receives an **hf-gist credential**, not your Hugging Face OAuth token.
 It lasts up to eight hours or until the Space restarts, with no refresh token.
+Each account can hold up to 32 active agent credentials; a new approval at
+that limit replaces the oldest one.
 Use the account menu → **Disconnect agents** to revoke your grants. Signing out
 of the browser alone doesn't revoke them.
 
@@ -171,7 +196,14 @@ print(post["url"])
 - `hf_gist_get` and `hf_gist_file` take a bare ID, returned `hf-gist://ID`
   URI, or a full gist URL (including named, pinned and `.md` links).
   Use `include_markdown=False` on get to inspect files without the report body.
-  `hf_gist_create` and `hf_gist_update` accept an optional `slug`. `hf_gist_list` lists only your publications.
+- `hf_gist_create` and `hf_gist_update` accept an optional `slug` and the
+  same access fields as `POST /api/gists` and `PATCH /api/gists/ID`:
+  `visibility="public"`, `visibility="authenticated"`, or
+  `visibility="organization", organizations=["huggingface", "example-team"]`.
+  Omit both fields on update to keep access unchanged. Setting `visibility`
+  replaces the whole policy; supply the full list for organization access.
+  The returned `visibility` and `organizations` always reflect current access.
+  `hf_gist_list` lists only your publications.
 - `hf_gist_update` and `hf_gist_delete` require `if_revision`. Re-read on 409,
   reconcile the changes and retry. Uploading a same-name file replaces it in
   the new revision only.
@@ -231,8 +263,18 @@ Run **one worker and one replica**. Configure a public Docker Space with
 Space variable `GIST_ALLOWLIST` containing exact comma-separated HF usernames.
 The Space supplies `SPACE_HOST`, `SPACE_SIGNING_SECRET`, `OAUTH_CLIENT_ID`
 and the optional `OAUTH_CLIENT_SECRET`. No account token is required on the
-Space. OAuth uses PKCE and `openid profile`; sessions last up to eight hours.
-Successful Hub bearer identity checks are cached by token digest for 60 seconds.
+Space. OAuth uses PKCE and `openid profile read-memberships`. Keep
+`read-memberships` in the Space's `hf_oauth_scopes` (or enable it on your local
+OAuth app). This reads HF memberships, not repository contents.
+
+Sessions last up to eight hours. For organization access, the server uses
+[HF userinfo](https://huggingface.co/docs/hub/oauth) membership snapshots for
+up to **one hour** from HF login, including for approved agents. After that,
+open the link to sign in again or reauthorize the agent. Membership removals
+can take that long to take effect. Browser snapshots are held in memory, not
+in the cookie; restarting may prompt for sign-in sooner. HF bearer clients
+use `whoami-v2` membership data cached by token digest for 60 seconds.
+Missing or restricted membership does not grant organization access.
 MCP grants are checked locally against the allowlist on each protected call.
 Agent OAuth requires no additional Space settings. Use the canonical Space
 host for MCP discovery, not a custom-domain alias.

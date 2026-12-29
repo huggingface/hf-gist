@@ -6,8 +6,10 @@ import os
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
 
+from cachetools import LRUCache, cached
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -18,6 +20,7 @@ from starlette.exceptions import HTTPException as HTTPError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Route
 
+from .access import Organizations, Viewer, Visibility
 from .agent_oauth import AgentOAuth
 from .auth import Auth
 from .card import social_card
@@ -56,6 +59,8 @@ class Attachment(Payload):
 
 
 class New(Payload):
+    visibility: Visibility = "public"
+    organizations: Organizations | None = None
     slug: str | None = None
     title: str
     markdown: str
@@ -63,6 +68,8 @@ class New(Payload):
 
 
 class Change(Payload):
+    visibility: Visibility | None = None
+    organizations: Organizations | None = None
     slug: str | None = None
     ifRevision: int
     title: str | None = None
@@ -182,11 +189,17 @@ def create_app(root=None, base_url=None):
     app.mount("/static", static, name="static")
     app.add_api_route("/api/hub", hub.load, methods=["GET"])
 
-    def page(request, template, owner, status=200, **context):
+    def page(request, template, viewer: Viewer | None, status=200, **context):
         return TEMPLATES.TemplateResponse(
             request=request,
             name=template + ".html",
-            context={"owner": owner, "base_url": base_url, "status": status, **context},
+            context={
+                "viewer": viewer.name if viewer else None,
+                "owner": viewer.name if viewer and viewer.publisher else None,
+                "base_url": base_url,
+                "status": status,
+                **context,
+            },
             status_code=status,
         )
 
@@ -202,7 +215,7 @@ def create_app(root=None, base_url=None):
         return page(
             request,
             "error",
-            auth.session_owner(request),
+            auth.session_viewer(request),
             status=exc.status_code,
             detail=exc.detail,
         )
@@ -221,7 +234,7 @@ def create_app(root=None, base_url=None):
         return request.state.author
 
     Author = Annotated[str, Depends(author)]
-    Visitor = Annotated[str | None, Depends(auth.optional)]
+    Visitor = Annotated[Viewer | None, Depends(auth.optional)]
 
     def dashboard(owner):
         return [
@@ -234,29 +247,31 @@ def create_app(root=None, base_url=None):
         return render((HERE / "templates/example.md").read_text(), {})
 
     @app.get("/")
-    def home(request: Request, owner: Visitor):
+    def home(request: Request, viewer: Visitor):
         return page(
             request,
             "home",
-            owner,
-            items=dashboard(owner) if owner else [],
+            viewer,
+            items=dashboard(viewer.name) if viewer and viewer.publisher else [],
             example_html=example(),
         )
 
     @app.get("/new")
-    def new(request: Request, owner: Visitor):
-        if not owner:
+    def new(request: Request, viewer: Visitor):
+        if not viewer:
             return RedirectResponse("/login?target=/new")
-        return page(request, "editor", owner, doc=None)
+        viewer.require_publisher()
+        return page(request, "editor", viewer, doc=None)
 
     @app.get("/g/{id}/edit")
-    def edit(request: Request, id: str, owner: Visitor):
-        doc = store.get(id)
-        if not owner:
+    def edit(request: Request, id: str, viewer: Visitor):
+        if not viewer:
             return RedirectResponse(f"/login?target=/g/{id}/edit")
+        owner = viewer.require_publisher()
+        doc = store.get(id, viewer=viewer)
         if owner != doc["owner"]:
             raise HTTPException(403, "Only the author can edit this gist.")
-        return page(request, "editor", owner, doc=doc)
+        return page(request, "editor", viewer, doc=doc)
 
     @app.get("/api/dataset")
     def dataset_rows(
@@ -280,11 +295,25 @@ def create_app(root=None, base_url=None):
 
     @app.post("/api/gists", status_code=201)
     def create(data: New, owner: Author):
-        return store.create(owner, **data.model_dump(exclude_none=True))
+        return store.create(
+            owner, **data.model_dump(exclude_none=True, exclude_unset=True)
+        )
+
+    async def resource(request, lookup, *args):
+        # These responses don't personalize public data. Only send a supplied
+        # bearer to HF if the resource actually requires authentication.
+        if "authorization" in request.headers:
+            try:
+                return await asyncio.to_thread(lookup, *args)
+            except HTTPException as exc:
+                if exc.status_code != 401:
+                    raise
+        viewer = await auth.optional(request)
+        return await asyncio.to_thread(lookup, *args, viewer=viewer)
 
     @app.get("/api/gists/{id}")
-    def get(id: str, revision: int | None = None):
-        return store.get(id, revision)
+    async def get(request: Request, id: str, revision: int | None = None):
+        return await resource(request, store.get, id, revision)
 
     @app.patch("/api/gists/{id}")
     def update(id: str, data: Change, owner: Author):
@@ -310,74 +339,94 @@ def create_app(root=None, base_url=None):
             "html": render(data.markdown, {name: name for name in data.attachments})
         }
 
-    @lru_cache(maxsize=64)
-    def rendered(id, revision):
-        # Immutable revisions: avoid retaining a second Markdown copy as the key.
-        doc = store.get(id, revision)
+    # Cache only immutable render output; authorize before every cache lookup.
+    @cached(
+        LRUCache(maxsize=64), key=lambda doc: (doc["id"], doc["revision"]), lock=Lock()
+    )
+    def rendered(doc):
         files = {a["name"]: a["url"].removeprefix(base_url) for a in doc["attachments"]}
         return render(doc["markdown"], files)
 
     # Register the .md routes first (inner decorator) so the suffix is not part of the ID, slug or revision.
     @app.api_route("/g/{id}", methods=["GET", "HEAD"])
     @app.api_route("/g/{id}.md", methods=["GET", "HEAD"])
-    def reader(request: Request, id: str, owner: Visitor):
-        return read(request, id, owner, None)
+    def reader(request: Request, id: str, viewer: Visitor):
+        return read(request, id, viewer, None)
 
     @app.api_route("/g/{id}/r/{revision}", methods=["GET", "HEAD"])
     @app.api_route("/g/{id}/r/{revision}.md", methods=["GET", "HEAD"])
-    def revision(request: Request, id: str, revision: int, owner: Visitor):
-        return read(request, id, owner, revision)
+    def revision(request: Request, id: str, revision: int, viewer: Visitor):
+        return read(request, id, viewer, revision)
 
     @app.api_route("/@{author}/{slug}", methods=["GET", "HEAD"])
     @app.api_route("/@{author}/{slug}.md", methods=["GET", "HEAD"])
-    def permalink(request: Request, author: str, slug: str, owner: Visitor):
-        return read(request, store.resolve(author, slug), owner, None)
+    def permalink(request: Request, author: str, slug: str, viewer: Visitor):
+        return read(request, store.resolve(author, slug), viewer, None)
 
     @app.api_route("/@{author}/{slug}/r/{revision}", methods=["GET", "HEAD"])
     @app.api_route("/@{author}/{slug}/r/{revision}.md", methods=["GET", "HEAD"])
-    def pinned(request: Request, author: str, slug: str, revision: int, owner: Visitor):
-        return read(request, store.resolve(author, slug), owner, revision)
+    def pinned(
+        request: Request, author: str, slug: str, revision: int, viewer: Visitor
+    ):
+        return read(request, store.resolve(author, slug), viewer, revision)
 
-    def read(request, id, owner, revision):
-        doc = store.get(id, revision)
+    def read(request, id, viewer, revision):
+        try:
+            doc = store.get(id, revision, viewer=viewer)
+        except HTTPException as exc:
+            return login_or_raise(request, exc, raw=request.url.path.endswith(".md"))
+        name = viewer.name if viewer else None
         if request.url.path.endswith(".md"):
             return Response(doc["markdown"], media_type="text/markdown")
         response = page(
             request,
             "reader",
-            owner,
+            viewer,
             doc=doc,
-            html=rendered(id, doc["revision"]),
+            html=rendered(doc),
             historical=revision is not None,
-            latest_revision=store.get(id)["revision"]
+            latest_revision=store.get(id, viewer=viewer)["revision"]
             if revision is not None
             else doc["revision"],
-            views=views.totals(id)["views"] if doc["owner"] == owner else None,
+            views=views.totals(id)["views"]
+            if viewer and viewer.publisher and doc["owner"] == name
+            else None,
         )
         if request.method == "GET":
-            views.visit(doc, owner, request.headers)
+            views.visit(doc, name, request.headers)
         return response
 
+    def login_or_raise(request, exc, *, raw=False):
+        if (
+            exc.status_code != 401
+            or request.method != "GET"
+            or "authorization" in request.headers
+            or (raw and "text/html" not in request.headers.get("accept", ""))
+        ):
+            raise exc
+        return RedirectResponse("/login?target=" + request.url.path)
+
     @app.get("/g/{id}/r/{revision}/files/{name}")
-    def attachment(id: str, revision: int, name: str):
-        body, mime = store.file(id, revision, name)
+    async def attachment(request: Request, id: str, revision: int, name: str):
+        try:
+            body, mime = await resource(request, store.file, id, revision, name)
+        except HTTPException as exc:
+            return login_or_raise(request, exc, raw=True)
         disposition = "inline" if mime.startswith("image/") else "attachment"
         return Response(
             body,
             media_type=mime,
             headers={
-                "Cache-Control": "public, max-age=300",
                 "Content-Disposition": f'{disposition}; filename="{name}"',
             },
         )
 
     @app.api_route("/g/{id}/r/{revision}/card.png", methods=["GET", "HEAD"])
-    def card(id: str, revision: int):
-        doc = store.get(id, revision)
+    async def card(request: Request, id: str, revision: int):
+        doc = await resource(request, store.get, id, revision)
         return Response(
-            social_card(doc["title"], doc["owner"], revision),
+            await asyncio.to_thread(social_card, doc["title"], doc["owner"], revision),
             media_type="image/png",
-            headers={"Cache-Control": "public, max-age=300"},
         )
 
     return app

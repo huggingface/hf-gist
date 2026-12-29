@@ -4,9 +4,12 @@ The GitHub repository holds the source. The running app is a **public Docker
 Space** backed by a **private, writable Hub bucket**. A GitHub push does not
 deploy the Space. Only deploy when asked, and confirm the destination first.
 
-Anyone with a gist link can read its files and every revision. The allowlist
-controls publishing, not reading. Named links are guessable. Do not upload
-sensitive material or use real user data in tests.
+Public (default) gists are readable by anyone with the link. Signed-in and
+organization visibility protect every revision and file; the author can
+always read. The allowlist controls publishing, not reading. Named links are
+guessable. Do not upload sensitive material or use real user data in tests.
+Never roll back to a version without read checks against a bucket containing
+restricted gists: older versions treat all content as public.
 
 ## 1. Prepare the deployer
 
@@ -133,10 +136,11 @@ account and approve the profile prompt. The app returns to **My gists**.
 No personal access token is needed. Only the author can edit, delete or
 inspect counts. Removing a user from the allowlist does not unpublish links.
 
-Keep `hf_oauth: true`, `sdk: docker` and `app_port: 7860` in the README
-front matter. Spaces provisions OAuth and supplies `SPACE_HOST`,
-`SPACE_SIGNING_SECRET`, `OAUTH_CLIENT_ID` and, when applicable,
-`OAUTH_CLIENT_SECRET`. The app uses PKCE with `openid profile` and the
+Keep `hf_oauth: true`, `hf_oauth_scopes: [read-memberships]`, `sdk: docker`
+and `app_port: 7860` in the README front matter. Spaces provisions OAuth
+and supplies `SPACE_HOST`, `SPACE_SIGNING_SECRET`, `OAUTH_CLIENT_ID` and,
+when applicable, `OAUTH_CLIENT_SECRET`. The app uses PKCE with
+`openid profile read-memberships` and the
 callback `https://<space-host>/login/callback`. No separate OAuth app or
 repository access scope is needed on Spaces.
 
@@ -146,6 +150,12 @@ can open either domain; sign-in moves to the standard host before setting
 the state cookie. Sessions stay on that host, so an author opening the custom
 domain appears signed out and may count as a reader. MCP tools accept gist
 URLs on either configured host.
+
+**Reader:** Open the shared link. Sign in if prompted; a restricted link
+returns to the same gist or revision after authentication. Organization
+checks use the names on the gist, not `GIST_ALLOWLIST`. Membership snapshots
+expire after at most an hour (60 seconds for direct HF bearer tokens).
+Sign in again or reauthorize the agent to refresh membership.
 
 **Interactive agent:** Use the canonical `.hf.space` origin with no explicit
 `Authorization` header. Public native clients can use a hosted Client ID
@@ -164,15 +174,17 @@ fast-agent go --url 'https://YOUR-SPACE-HOST/mcp?auth=required' --ptc-search
 
 Test by asking for your gist list. Only approve an expected request. Client
 names are self-reported. The CIMD host identifies the metadata source, not
-the running program. Each approval permits all the owner's MCP operations,
-including deletion. Use **Disconnect agents** from the signed-in account menu
+the running program. Each approval permits reading accessible gists and
+files, plus all owner operations including deletion for publishers.
+Use **Disconnect agents** from the signed-in account menu
 to revoke all your app-issued credentials. They are held by digest in memory
 and last at most eight hours, not across restarts. Browser logout and upstream
 HF logout do not revoke them. The HF allowlist still applies.
 
 **Unattended agent or client without compatible OAuth:** Use a separate minimally scoped [HF user token](https://huggingface.co/settings/tokens)
-for an allowlisted user. No Hub write scope is needed. Only send this token
-to a Space you trust: its server receives the token and checks `whoami-v2`.
+for the intended user (allowlisted for publishing). No Hub write scope is needed.
+Only send this token to a Space you trust: its server receives the token
+and checks `whoami-v2`.
 Set `HF_TOKEN` using the MCP client's secret manager or environment. For
 fast-agent, replace the host below in `fast-agent.yaml`:
 
@@ -203,13 +215,16 @@ the endpoint assertion in `tests/test_ptc.py` before deploying.
 - Anonymous: `curl -fsS https://YOUR-SPACE-HOST/api/me` returns `{"owner":null}`.
   The login button should take you to Hugging Face, never to a local hostname.
 - Signed in: open `/api/me` in the same browser. Confirm `owner` matches
-  the intended HF username. A 401 indicates missing or expired authentication;
+  the intended HF username for a publisher, or `owner` is null and `viewer`
+  matches the username for a reader. A 401 indicates missing or expired authentication;
   a 403 usually means a wrong account, missing allowlist entry or wrong owner.
 - With permission to publish a test, create a disposable gist with a small
   attachment. Leave the slug blank because assigned names stay reserved.
   Open the link in a private window, verify anonymous reading and no edit
   control, then edit as the author and check both the latest and pinned links.
-  Delete only your test gist and verify the links return 404.
+  Change visibility to organization members. Check the same links prompt
+  for sign-in, a member can read, and an outsider gets 403. Delete only
+  your test gist and verify the links return 404.
 - For OAuth callback errors, retry from the direct host with cookies enabled.
   Check the README front matter and Space settings; never log secrets or
   callback codes.

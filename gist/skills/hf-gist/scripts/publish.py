@@ -32,7 +32,18 @@ def read(path, limit):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title")
-    parser.add_argument("--slug", help="Optional public, permanent permalink name")
+    parser.add_argument("--slug", help="Optional permanent permalink name")
+    parser.add_argument(
+        "--visibility",
+        choices=("public", "authenticated", "organization"),
+        help="Access to all revisions and files (default: public on create, unchanged on update)",
+    )
+    parser.add_argument(
+        "--organization",
+        action="append",
+        metavar="NAME",
+        help="With --visibility organization, repeat for each HF organization (1–20)",
+    )
     parser.add_argument("--markdown", type=Path, help="Path to a UTF-8 Markdown file")
     parser.add_argument(
         "--attach", action="append", type=Path, default=[], help="Repeat for each file"
@@ -46,10 +57,25 @@ def arguments(argv=None):
     )
     args = parser.parse_args(argv)
     params = {}
+    if args.visibility == "organization":
+        if not args.organization or len(args.organization) > 20:
+            parser.error("Provide 1–20 --organization names")
+        params["organizations"] = args.organization
+    elif args.organization:
+        parser.error("--organization requires --visibility organization")
+    if args.visibility is not None:
+        params["visibility"] = args.visibility
     if args.id is not None:
         if not args.id or not args.if_revision or args.if_revision < 1:
             parser.error("Updates require --id and a positive --if-revision")
-        if not (args.title or args.slug or args.markdown or args.attach or args.remove):
+        if not (
+            args.title
+            or args.slug
+            or args.markdown
+            or args.attach
+            or args.remove
+            or args.visibility
+        ):
             parser.error("Supply at least one change")
         params.update(id=args.id, if_revision=args.if_revision, remove=args.remove)
     elif (
@@ -116,7 +142,8 @@ def main(argv=None):
     if result.get("isError"):
         raise SystemExit(result["content"][0]["text"])
     saved = result["structuredContent"]
-    print(json.dumps({k: saved[k] for k in ("url", "uri", "id", "revision")}))
+    keys = ("url", "uri", "id", "revision", "visibility", "organizations")
+    print(json.dumps({key: saved[key] for key in keys}))
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@
           <a class="inline author" href="https://huggingface.co/{{ doc.owner }}" rel="noreferrer"><span>{{ doc.owner[:1]|upper }}</span>{{ doc.owner }}</a>
           <time datetime="{{ doc.updatedAt }}">{{ doc.updatedAt[:10] }}</time>
           <a href="{{ revision_path }}" title="Permalink to revision {{ doc.revision }}">Rev {{ doc.revision }}</a>
+          {{ visibility_badge(doc) }}
           {% if views is not none %}<span>{{ icon('eye', 16) }}{{ views }} {{ 'view' if views == 1 else 'views' }}</span>{% endif %}
         </div>
         <div class="tools">

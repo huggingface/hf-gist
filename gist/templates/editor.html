@@ -18,7 +18,7 @@
                autocapitalize="none" autocomplete="off" spellcheck="false"
                aria-describedby="slug-help"{% if doc and doc.slug %} readonly{% endif %}>
       </div>
-      <p id="slug-help" class="fine">This URL is public, guessable, and permanent once set. Use 1–64 lowercase letters or digits, with single hyphens between words.</p>
+      <p id="slug-help" class="fine">This URL is guessable and permanent once set. Use 1–64 lowercase letters or digits, with single hyphens between words.</p>
     </div>
     <div class="notebook">
       <div class="paper-bar">
@@ -52,9 +52,32 @@
         <button type="button" class="btn plain danger remove">{{ icon('x') }}</button>
       </div>
     </template>
+    {% set visibility = doc.visibility if doc else 'public' %}
+    <fieldset class="access" aria-describedby="access-help">
+      <legend>Visibility</legend>
+      <div class="audiences">
+        {% for value, label, hint in [
+          ('public', 'Public', 'Anyone with the link'),
+          ('authenticated', 'Signed-in users', 'Any Hugging Face account'),
+          ('organization', 'Organization members', 'Any listed organization')
+        ] %}
+        <label>
+          <input type="radio" name="visibility" value="{{ value }}" required{% if visibility == value %} checked{% endif %}>
+          <span>{{ label }}<small class="fine">{{ hint }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
+      <div id="organization-field"{% if visibility != 'organization' %} hidden{% endif %}>
+        <label for="organizations">Hugging Face organizations</label>
+        <input id="organizations" type="text" value="{{ doc.organizations|join(', ') if doc else '' }}"
+               placeholder="e.g. research-team, data-lab" autocapitalize="none" autocomplete="off"
+               spellcheck="false" aria-describedby="organizations-help" required{% if visibility != 'organization' %} disabled{% endif %}>
+        <p class="fine" id="organizations-help">Enter 1–20 organization names from their Hugging Face URLs, separated by commas.</p>
+      </div>
+    </fieldset>
     <div class="error" role="alert" id="error"></div>
     <div class="bar endbar">
-      <p class="fine">Anyone with the link can read every revision. Files keep their metadata.</p>
+      <p class="fine" id="access-help">Visibility applies to every revision and attachment. Files keep their metadata.</p>
       <div class="tools">
         <a class="btn plain" href="{{ doc.url if doc else '/' }}">Cancel</a>
         <button type="submit" class="btn solid" id="publish">{{ 'Save changes' if doc else 'Publish gist' }} {{ icon('arrow', 16) }}</button>

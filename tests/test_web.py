@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,10 +20,10 @@ def app(tmp_path, monkeypatch):
     return create_app(tmp_path, URL)
 
 
-def sign_in(client, username="alice"):
+def sign_in(client, username="alice", **claims):
     hf = client.app.state.auth.hf
     hf.authorize_access_token = AsyncMock(return_value={"access_token": "opaque"})
-    hf.userinfo = AsyncMock(return_value={"preferred_username": username})
+    hf.userinfo = AsyncMock(return_value={"preferred_username": username, **claims})
     return client.get("/login/callback?code=sample", follow_redirects=False)
 
 
@@ -36,10 +37,11 @@ def test_login(app):
         params = parse_qs(urlsplit(login.headers["location"]).query)
         assert params["redirect_uri"] == [URL + "/login/callback"]
         assert params["code_challenge_method"] == ["S256"]
-        assert params["scope"] == ["openid profile"]
+        assert params["scope"] == ["openid profile read-memberships"]
         assert client.get("/login/callback?code=bad&state=invalid").status_code == 401
-        assert sign_in(client, "mallory").status_code == 403
-        assert client.get("/api/me").json() == {"owner": None}
+        assert sign_in(client, "mallory").status_code == 303
+        assert client.get("/api/me").json() == {"owner": None, "viewer": "mallory"}
+        assert client.get("/new").status_code == 403
         assert sign_in(client).status_code == 303
         assert client.get("/api/me").json() == {"owner": "alice"}
         assert (
@@ -332,3 +334,257 @@ def test_unlisted_permalink_preserves_history(app):
         assert c.get("/@bob/my-study.md").status_code == 404
         assert c.get("/@alice/my-study/r/99.md").status_code == 404
         assert c.head(latest["url"]).status_code == 200
+
+
+def test_restricting_a_gist_protects_all_routes_and_cached_revisions(app):
+    with TestClient(app, base_url=URL, follow_redirects=False) as c:
+        sign_in(c)
+        doc = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={
+                "title": "Restricted title",
+                "markdown": "Hidden paragraph",
+                "slug": "example",
+                "attachments": [{"name": "secret.txt", "data": "aGVsbG8="}],
+            },
+        ).json()
+        path = "/g/" + doc["id"]
+        api = "/api/gists/" + doc["id"]
+        named = "/@alice/example"
+        paths = [path, named, path + "/r/1", named + "/r/1"]
+        raw = [x + ".md" for x in paths] + [
+            api,
+            api + "?revision=1",
+            doc["attachments"][0]["url"],
+            path + "/r/1/card.png",
+        ]
+        for url in paths + raw:
+            response = c.get(url)
+            assert response.status_code == 200
+            assert "no-store" in response.headers["cache-control"]
+
+        change = {
+            "ifRevision": 1,
+            "visibility": "organization",
+            "organizations": ["Team-B", "lab"],
+            "markdown": "New paragraph",
+        }
+        assert c.patch(api, headers=WRITE, json=change).status_code == 200
+        assert c.get(api + "/stats").status_code == 200
+        assert c.get(path + "/edit").status_code == 200
+        assert c.get(named + "/r/1.md").text == "Hidden paragraph"
+        c.post("/logout", headers=WRITE)
+
+        for url in paths:
+            r = c.get(url)
+            assert (
+                r.status_code == 307 and r.headers["location"] == "/login?target=" + url
+            )
+            assert c.head(url).status_code == 401
+        for url in raw:
+            assert c.get(url).status_code == 401
+        for url in (raw[0], raw[-2]):
+            assert c.get(url, headers={"Accept": "text/html"}).status_code == 307
+        assert c.head(raw[-1]).status_code == 401
+
+        # Another publisher has no special access. Never reveal title, OAuth
+        # claim requirements, file names, Markdown, or the file body on denial.
+        sign_in(c, "bob", groups=["other"])
+        for url in paths + raw:
+            r = c.get(url)
+            assert r.status_code == 403
+            assert "no-store" in r.headers["cache-control"]
+            for text in (
+                "Restricted title",
+                "paragraph",
+                "team-b",
+                "secret.txt",
+                "hello",
+            ):
+                assert text not in r.text
+
+        sign_in(c, "reader", groups=["TEAM-B"])
+        for url in paths + raw:
+            assert c.get(url).status_code == 200
+        assert c.get(raw[-2]).content == b"hello"
+        assert c.get(api + "?revision=1").json()["organizations"] == ["team-b", "lab"]
+        assert c.get(path + "/edit").status_code == 403
+        assert c.get(api + "/stats").status_code == 403
+        assert c.get("/api/gists").status_code == 403
+        assert (
+            c.patch(
+                api, headers=WRITE, json={"ifRevision": 2, "visibility": "public"}
+            ).status_code
+            == 403
+        )
+        assert c.post("/api/gists", headers=WRITE, json={}).status_code == 403
+
+        app.state.auth.memberships.clear()  # restart / expired org snapshot
+        assert c.get(api).status_code == 401
+        assert c.get(named).headers["location"] == "/login?target=" + named
+        sign_in(c, "reader", groups=[])
+        assert c.get(named).status_code == 403
+
+
+def test_oauth_returns_to_pinned_org_link(app):
+    hf = app.state.auth.hf
+    hf.server_metadata.update(
+        authorization_endpoint="https://huggingface.co/oauth/authorize", _loaded_at=1
+    )
+    hf.fetch_access_token = AsyncMock(return_value={"access_token": "opaque"})
+    hf.userinfo = AsyncMock(return_value={"preferred_username": "alice"})
+
+    with TestClient(app, base_url=URL, follow_redirects=False) as c:
+
+        def login(url):
+            redirect = c.get(url)
+            params = parse_qs(urlsplit(redirect.headers["location"]).query)
+            return c.get(
+                "/login/callback",
+                params={"code": "sample", "state": params["state"][0]},
+            )
+
+        login("/login")
+        doc = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={
+                "title": "T",
+                "markdown": "Body",
+                "slug": "trial",
+                "visibility": "organization",
+                "organizations": ["example-org"],
+            },
+        ).json()
+        c.post("/logout", headers=WRITE)
+        hf.userinfo.return_value = {
+            "preferred_username": "reader",
+            "orgs": [{"preferred_username": "example-org"}],
+        }
+        for url in ("/@alice/trial/r/1", "/g/" + doc["id"] + "/r/1"):
+            start = c.get(url + "?ignore=true")
+            callback = login(start.headers["location"])
+            assert callback.headers["location"] == url
+            assert c.get(url).status_code == 200
+            c.post("/logout", headers=WRITE)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"orgs": [{"name": "target", "preferred_username": "other"}]},
+        {"orgs": [{"name": "target"}]},
+        {
+            "groups": ["target"],
+            "orgs": [{"preferred_username": "target", "securityRestrictions": ["sso"]}],
+        },
+        {"groups": "target"},
+        {"groups": ["target-suffix", None, {"name": "target"}]},
+        {},
+    ],
+)
+def test_only_trust_verified_org_handles(app, claims):
+    with TestClient(app, base_url=URL) as c:
+        sign_in(c)
+        doc = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={
+                "title": "T",
+                "markdown": "Body",
+                "visibility": "organization",
+                "organizations": ["target"],
+            },
+        ).json()
+        sign_in(c, "reader", **claims)
+        assert c.get(doc["url"]).status_code == 403
+
+
+def test_bearer_and_signed_in_visibility(app, monkeypatch):
+    with TestClient(app, base_url=URL, follow_redirects=False) as c:
+        sign_in(c)
+        data = {"title": "T", "markdown": "Body", "visibility": "authenticated"}
+        doc = c.post("/api/gists", headers=WRITE, json=data).json()
+        api = "/api/gists/" + doc["id"]
+        assert (
+            c.patch(api, headers=WRITE, json={"ifRevision": 1, "title": "New"}).json()[
+                "visibility"
+            ]
+            == "authenticated"
+        )
+        other = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={**data, "visibility": "organization", "organizations": ["lab"]},
+        ).json()
+        c.post("/logout", headers=WRITE)
+        assert c.get(api).status_code == 401
+        sign_in(c, "reader")
+        assert c.get(api).status_code == 200
+        assert c.get(other["url"]).status_code == 403
+        c.post("/logout", headers=WRITE)
+
+        remote = AsyncMock(
+            return_value=httpx2.Response(
+                200, json={"type": "user", "name": "reader", "orgs": [{"name": "Lab"}]}
+            )
+        )
+        monkeypatch.setattr(httpx2.AsyncClient, "get", remote)
+        headers = {"Authorization": "Bearer opaque"}
+        assert c.get(api, headers=headers).status_code == 200
+        assert c.get(other["url"] + ".md", headers=headers).text == "Body"
+        assert c.post("/api/gists", headers=headers, json=data).status_code == 403
+        assert remote.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"visibility": None},
+        {"visibility": "organization"},
+        {"visibility": "private"},
+        {"organizations": ["team"]},
+        {"visibility": "public", "organizations": ["team"]},
+        {"visibility": "organization", "organizations": ["team,other"]},
+    ],
+)
+def test_reject_invalid_visibility_instead_of_publishing(app, policy):
+    with TestClient(app, base_url=URL) as c:
+        sign_in(c)
+        r = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={"title": "T", "markdown": "Body", **policy},
+        )
+        assert r.status_code == 422
+        assert not c.get("/api/gists").json()["items"]
+
+
+def test_public_resources_do_not_forward_bearer_to_hub(app, monkeypatch):
+    remote = AsyncMock(return_value=httpx2.Response(401))
+    monkeypatch.setattr(httpx2.AsyncClient, "get", remote)
+    with TestClient(app, base_url=URL) as c:
+        sign_in(c)
+        doc = c.post(
+            "/api/gists",
+            headers=WRITE,
+            json={
+                "title": "T",
+                "markdown": "M",
+                "attachments": [{"name": "sample.txt", "data": "aGk="}],
+            },
+        ).json()
+        api = "/api/gists/" + doc["id"]
+        urls = [api, doc["attachments"][0]["url"], doc["url"] + "/r/1/card.png"]
+        headers = {"Authorization": "Bearer expired"}
+        for url in urls:
+            assert c.get(url, headers=headers).status_code == 200
+        remote.assert_not_awaited()
+        c.patch(
+            api, headers=WRITE, json={"ifRevision": 1, "visibility": "authenticated"}
+        ).raise_for_status()
+        for url in urls:
+            # Explicit credentials must not fall back to the author's cookie.
+            assert c.get(url, headers=headers).status_code == 401
+        assert remote.await_count == len(urls)
