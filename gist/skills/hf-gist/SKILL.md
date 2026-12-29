@@ -22,7 +22,8 @@ Use the MCP tools exposed by the connection. Examples below use their
 unprefixed names and the fields of each tool's structured result.
 
 - `hf_gist_create(title=..., markdown=...)` shares a new report. Lead with the
-  result; use GFM tables, fenced code, descriptive links and alt text. For
+  result; use GFM tables, fenced code, GitHub callouts (`NOTE`, `TIP`,
+  `IMPORTANT`, `WARNING`, `CAUTION`), descriptive links and alt text. For
   `:::metrics`, `chart` JSON, dataset rows or report examples, load
   `references/report.md` from this skill or read the MCP resource
   `skill://huggingface/hf-gist/references/report.md`.
